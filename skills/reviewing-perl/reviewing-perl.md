@@ -97,11 +97,16 @@ Step 3 is a search of files on the disk, and it takes less than a second.  So
 do it for each block of logic, before you decide to keep your own code.
 Search the POD headings of every installed module for two words of the job,
 in either order.  For a sub that decides whether an IPv4 address is public,
-the two words are "public" and "address":
+the two words are "public" and "address".  First list the directories of
+`@INC`:
 
-    D=$(perl -e 'print join " ", grep { -d } @INC')
+    perl -e 'print join " ", grep { -d } @INC'
+
+Then write the directories that it printed in place of `DIRS`, because the
+hook refuses a command substitution or a variable in a Bash call:
+
     grep -rn -i -E --include='*.pm' --include='*.pod' \
-        '^=(head[2-4]|item)\b.*public.*(ip|addr)|^=(head[2-4]|item)\b.*(ip|addr).*public' $D
+        '^=(head[2-4]|item)\b.*public.*(ip|addr)|^=(head[2-4]|item)\b.*(ip|addr).*public' DIRS
 
 That search finds `=head2 is_public_ipv4($ip)` in Data::Validate::IP.  Run
 it with the perl that runs the code, because each perl has its own `@INC`.
@@ -173,7 +178,8 @@ first gathering evidence as to why the code exists in the first place via the
   outside a sub, that touches the filesystem, the network or the environment.
   That is a property you can check rather than assert:
 
-      grep -n 'BEGIN' $(perldoc -l Some::Module)
+      perldoc -l Some::Module
+      grep -n 'BEGIN' /path/that/perldoc/printed/Some/Module.pm
 
   and follow it down, because the culprit is usually not the module you named.
   A worked example: `Trog::Guest` has no `BEGIN` block and neither does its
@@ -337,8 +343,9 @@ Two mechanics, because "verify it" on its own does not bind:
 
 - **`$?` after a pipe belongs to the pipe.** `perlcritic lib/ | tail` followed by
   `echo $?` reports tail's status, which is always 0, and the run it was
-  reporting on may have failed. Capture the status of the command you care
-  about, or read `${PIPESTATUS[0]}` where the shell is bash.
+  reporting on may have failed. Put `set -o pipefail;` before the pipe, or
+  run the command that you care about without one. The hook refuses `$?` and
+  `${PIPESTATUS[0]}` in a Bash call.
 - **No output is not a pass.** A grep that matches nothing, a probe that prints
   nothing, a deliberate breakage that produced no failures: each means you
   learned nothing, not that all is well. Decide what you expect to see before

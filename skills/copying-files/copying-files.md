@@ -55,15 +55,17 @@ The copy that the work needed was 9.5 MB, with the media excluded.
    different destination.  A margin of half the free space is a good start,
    because other processes write to the same filesystem while the copy runs.
 
-For rsync, the measurement is the same command with two more flags:
+For rsync, the measurement is the same command with two more flags.  Write
+the paths out in place of `SRC` and `DST`, because the hook refuses a
+variable in a Bash call:
 
 ```sh
-rsync -a --dry-run --stats --exclude .git "$src/" "$dst/" | grep 'Total transferred file size'
-df -h "$dst"
+rsync -a --dry-run --stats --exclude .git SRC/ DST/ | grep 'Total transferred file size'
+df -h DST
 ```
 
 If the dry run lists a directory that you did not expect, read
-`du -sh "$src"/*` to find what is big.
+`du -sh SRC/*` to find what is big.
 
 ## A scratch copy needs the code, not the data
 
@@ -74,13 +76,13 @@ default.  If the work needs them, add them back one at a time.
 Before you copy a checkout, look at what it holds:
 
 ```sh
-du -sh "$src"/* "$src"/.[!.]* 2>/dev/null | sort -h | tail
+du -sh SRC/* SRC/.[!.]* 2>/dev/null | sort -h | tail
 ```
 
 If you need only the files that git tracks, copy those, and nothing else:
 
 ```sh
-git -C "$src" ls-files -z | rsync -a --from0 --files-from=- "$src/" "$dst/"
+git -C SRC ls-files -z | rsync -a --from0 --files-from=- SRC/ DST/
 ```
 
 A `git worktree add` or a `git clone` of the checkout also gives you the

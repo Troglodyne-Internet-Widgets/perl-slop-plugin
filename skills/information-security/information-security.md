@@ -85,10 +85,12 @@ The question is where the credential comes from, or what it can do.
 Neither answer is the value.
 
 To find out what a credential can do, load it without printing it.
-Then print only the response:
+Then print only the response.
+The hook refuses a variable in a Bash call, so write a script to your scratch directory, and run that file:
 
+    #!/bin/sh
     eval "$(grep '^export EXAMPLE_TOKEN=' credentials.sh)"
-    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $EXAMPLE_TOKEN" "$api/profile"
+    curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $EXAMPLE_TOKEN" https://api.test.test/profile
 
 The profile answers 200, and the endpoint that you want answers 401.
 That tells you that the token is valid but does not have the scope.

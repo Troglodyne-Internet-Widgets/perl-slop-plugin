@@ -37,21 +37,22 @@ each of those patterns matched the command that sent it.
 
 Signal a PID that the process gave you.  These sources are good:
 
-- `$!` right after you start the process in the background.
+- `$!` right after you start the process in the background, in a script in
+  your scratch directory.  The hook refuses `$!` in a Bash call.
 - A PID file that the process writes itself, for example
-  `printf 'echo $$ > %s\n' "$pidfile" > "$HOME/.bash_profile"` in a scratch
-  home.
+  `printf 'echo $$ > %s\n' /path/to/scratch/bash.pid > /path/to/scratch/.bash_profile`
+  in a scratch home.
 - The output of the program, for example `SSH_AGENT_PID=` from `ssh-agent`.
 - `systemctl show -p MainPID --value <unit>` for a service.
 
 Before you send the signal, make sure that the PID is the process that you
-mean:
+mean.  Write the PID out, as here with 12345:
 
 ```sh
-ps -o pid,ppid,args -p "$pid"
+ps -o pid,ppid,args -p 12345
 ```
 
-After you send it, make sure that it is gone, with `ps -p "$pid"`, and not with
+After you send it, make sure that it is gone, with `ps -p 12345`, and not with
 a new search by pattern.
 
 ## What not to do
@@ -80,9 +81,12 @@ it, then kill by the PIDs that are left, in a separate call.
 ## Testing how a program handles a signal
 
 Start the program under test in a new session, and record its PID from the
-program itself:
+program itself.  This needs variables and a loop, so write it to a script in
+your scratch directory, with the directory written out, and run that file:
 
 ```sh
+#!/bin/bash
+scratch=/path/to/scratch
 ( HOME=$scratch setsid script -qfc "bash --login -i" /dev/null \
     < <(sleep 30) > /dev/null 2>&1 & )
 until [ -s "$scratch/bash.pid" ]; do sleep 0.2; done

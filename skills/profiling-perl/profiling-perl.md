@@ -104,7 +104,7 @@ captured stdout (`/tmp/page.out`) is the output of the code in question.
 it**, so `cd` to the `.out` location first:
 
 ```bash
-cd "$(dirname /home/luser/nytprof.out)"        # or /tmp
+cd /home/luser        # or /tmp
 nytprofhtml --file ./nytprof.out --out ./nytprof
 ls ./nytprof/index.html
 ```
