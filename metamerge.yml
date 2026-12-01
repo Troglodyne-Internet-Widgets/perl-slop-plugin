@@ -1,0 +1,28 @@
+# The packages of the operating system that the distribution needs.
+# [MetaMergeFile] merges this file into META.json.  perldoc
+# Dist::Conformance::Check::SystemPackages gives the rules.
+x_system_packages:
+  # Documentation::PodSpelling runs aspell over the POD, with the
+  # spell_command of .perlcriticrc.  Without aspell, the policy turns itself
+  # off, and the spelling of the POD is not checked.
+  aspell:
+    deb: aspell
+    rpm: aspell
+    test: aspell --version
+  # The dictionary of the --lang of that spell_command.
+  aspell-en:
+    deb: aspell-en
+    rpm: aspell-en
+    test: aspell --lang=en_US -a
+  # t/release-evals.t runs the shell commands of each eval in a bubblewrap
+  # sandbox.  scripts/setup-eval-sandbox also lets bwrap make its namespaces.
+  bubblewrap:
+    deb: bubblewrap
+    rpm: bubblewrap
+    test: bwrap --version
+  # The sandbox of an eval carries its network through socat, and does not
+  # start without it.
+  socat:
+    deb: socat
+    rpm: socat
+    test: socat -V
