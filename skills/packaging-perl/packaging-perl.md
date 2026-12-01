@@ -146,6 +146,19 @@ same for a new distribution and an old one. Run `update`, then `check`, and do
 what each one says until `check` passes. `check` reports `info` for a hook that
 differs from its template. Merge such a hook by hand.
 
+When `check` passes, run the release tests of the distribution:
+
+```
+dzil build && dzil test --release
+```
+
+`check` makes sure that the files follow the standard. It does not make sure
+that the code passes them. In an older distribution, the profile that `update`
+wrote can find hundreds of problems in code that predates it. Fix what the
+release tests find, in commits of their own, before the next change. If you
+do not, the pre-commit hook refuses that change for problems that it did not
+make.
+
 Do not edit `.perlcriticrc`. `update` writes it from the template of the
 flavor, with the overrides of the distribution applied, and replaces anything
 else. Declare each departure from the template in `.conformance.yml`, with a
