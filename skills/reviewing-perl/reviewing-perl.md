@@ -306,6 +306,13 @@ spends some of it, so each one has to earn its place.
   Don't use a word like 'shape' to describe a function when 'interface' is more precise.
   Words have specific meanings, and you must choose the best match with the least
   ambiguity of meaning, not the one in widest parlance.
+- **Spell in American English everywhere.** This rule covers identifiers, hash
+  keys, strings, test names, comments, POD and commit messages: `color`, not
+  `colour`, and `initialize`, not `initialise`.  `Documentation::PodSpelling`
+  runs aspell with `--lang=en_US`, but it reads only the POD.  So a British
+  spelling in a hash key or a test name passes every check.  When a POD
+  paragraph names it later, the spell check refuses it, and the word ends up in
+  `.pod_stopwords`, where no misspelling belongs.
 
 ## Unstated dependencies
 
