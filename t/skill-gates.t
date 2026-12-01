@@ -1,8 +1,8 @@
 #!/usr/bin/env perl
 use 5.014;
 use strict;
-use warnings;
-use re '/aa';
+use warnings FATAL => 'all';
+use re '/aasx';
 
 =head1 NAME
 
@@ -27,7 +27,7 @@ use POSIX          ();
 use FindBin;
 
 # Where the hook records loads, fresh for this run.
-$ENV{CLAUDE_PLUGIN_DATA} = tempdir( CLEANUP => 1 );
+local $ENV{CLAUDE_PLUGIN_DATA} = tempdir( CLEANUP => 1 );
 
 # The account to assign a pull request to, which a case sets when it wants one.
 delete $ENV{PERL_SLOP_ASSIGNEE};
@@ -53,9 +53,11 @@ sub stamp { my ($epoch) = @_; return POSIX::strftime( '%Y-%m-%dT%H:%M:%S.000Z', 
 sub transcript {
     my (@entries) = @_;
     my $dir       = tempdir( CLEANUP => 1 );
-    my $at        = time + 10;
+    my $at        = time + 10;                 ## no critic (PreferredModules) -- a stamp of the transcript holds whole seconds
     open( my $fh, '>', "$dir/t.jsonl" ) or die $!;
-    print {$fh} $JSON->encode( { timestamp => stamp( $at++ ), %$_ } ), "\n" for @entries;
+    foreach my $entry (@entries) {
+        print {$fh} $JSON->encode( { timestamp => stamp( $at++ ), %$entry } ), "\n";
+    }
     close($fh) or die $!;
     return "$dir/t.jsonl";
 }
@@ -65,13 +67,13 @@ sub transcript {
 sub repo {
     my (%files) = @_;
     my $root = tempdir( CLEANUP => 1 );
-    local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time - 3600 ) . ' +0000' ) x 2;
-    git( $root, 'init',   '-q' );
-    git( $root, 'config', 'user.email', 'test@test.test' );
-    git( $root, 'config', 'user.name',  'Test' );
+    local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time - 3600 ) . ' +0000' ) x 2;    ## no critic (PreferredModules) -- git takes a date in whole seconds
+    git( $root, 'init', '-q' );
+    git( $root, qw{config user.email test@test.test} );
+    git( $root, qw{config user.name Test} );
     write_file( $root, 'README.md', "readme\n" );
     git( $root, 'add', '-A' );
-    git( $root, 'commit', '-q', '-m', 'start' );
+    git( $root, qw{commit -q -m start} );
     write_file( $root, $_, $files{$_} ) for keys %files;
     return $root;
 }
@@ -97,7 +99,14 @@ sub write_file {
 sub refused {
     my (%input) = @_;
     my $out = PerlSlop::SkillGates::decide( { hook_event_name => 'PreToolUse', %input } ) // return;
-    return $out->{hookSpecificOutput}{permissionDecisionReason};
+    return specific( $out, 'permissionDecisionReason' );
+}
+
+# A field of the hookSpecificOutput of what the hook printed.
+sub specific {
+    my ( $out, $field ) = @_;
+    my $specific = $out->{hookSpecificOutput};
+    return $specific->{$field};
 }
 
 # The start of each refusal of expansion_gate.
@@ -143,7 +152,9 @@ subtest 'an edit to Perl waits for reading-perl and information-security' => sub
     my $file = "$root/lib/Foo.pm";
 
     my $why = edit( $file, transcript() );
-    like( $why, qr/\Q$_\E/, "refused, naming $_, when nothing is loaded" ) for @READING;
+    foreach my $skill (@READING) {
+        like( $why, qr/\Q$skill\E/, "refused, naming $skill, when nothing is loaded" );
+    }
     is( edit( $file, transcript( reading() ) ), undef, 'allowed once both are loaded' );
     like( edit( $file, transcript( skill( 's1', 'perl-slop:reading-perl' ) ) ), qr/information-security/, 'one of two is not enough' );
     like( edit( $file, transcript( reading(), compacted() ) ),                  qr/reading-perl/,         'refused again after a compaction' );
@@ -215,7 +226,9 @@ subtest 'a commit of Perl waits for the finishing skills, loaded since the last 
     my @all  = map { skill( "s$_", $FINISHING[$_] ) } 0 .. $#FINISHING;
 
     my $why = run_bash( "cd $root && git add -A && git commit -m x", transcript() );
-    like( $why, qr/\Q$_\E/, "refused, naming $_" ) for @FINISHING;
+    foreach my $skill (@FINISHING) {
+        like( $why, qr/\Q$skill\E/, "refused, naming $skill" );
+    }
 
     is( run_bash( "cd $root && git add -A && git commit -m x", transcript(@all) ), undef, 'allowed once all of them are loaded' );
     like( run_bash( "cd $root && git commit -am x", transcript( @all[ 0 .. 2 ] ) ), qr/information-security/, 'all but one is not enough' );
@@ -226,9 +239,9 @@ subtest 'a commit of Perl waits for the finishing skills, loaded since the last 
     is( run_bash( "git -C $root commit -m x", $tried ), undef, 'a git commit in the transcript that made no commit does not count, though it exited 0' );
 
     {
-        local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time + 3600 ) . ' +0000' ) x 2;
+        local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time + 3600 ) . ' +0000' ) x 2;    ## no critic (PreferredModules) -- git takes a date in whole seconds
         git( $root, 'add', '-A' );
-        git( $root, 'commit', '-q', '-m', 'later' );
+        git( $root, qw{commit -q -m later} );
     }
     write_file( $root, 'lib/Foo.pm', "package Foo;\n2;\n" );
     like( run_bash( "git -C $root commit -am x", $tried ), qr/data-perl/, 'a commit at HEAD after they were loaded means loading them again' );
@@ -238,7 +251,9 @@ subtest 'a load that the hook recorded counts before the transcript shows it' =>
     my $root   = repo( 'lib/Foo.pm' => "package Foo;\n1;\n" );
     my $record = sub {
         my ( $session, @skills ) = @_;
-        PerlSlop::SkillGates::decide( { hook_event_name => 'PostToolUse', tool_name => 'Skill', tool_input => { skill => $_ }, session_id => $session } ) for @skills;
+        foreach my $skill (@skills) {
+            PerlSlop::SkillGates::decide( { hook_event_name => 'PostToolUse', tool_name => 'Skill', tool_input => { skill => $skill }, session_id => $session } );
+        }
         return;
     };
     my $commit = sub { my ( $session, $transcript ) = @_; return run_bash( "cd $root && git commit -am x", $transcript // transcript(), session_id => $session ) };
@@ -258,7 +273,7 @@ subtest 'a load that the hook recorded counts before the transcript shows it' =>
 
     $record->( '../escape', @FINISHING );
     my @written = glob("$ENV{CLAUDE_PLUGIN_DATA}/*");
-    ok( !grep( { m/escape/ } @written ), 'a session ID that is not a plain name writes nothing' );
+    ok( !grep( { index( $_, 'escape' ) >= 0 } @written ), 'a session ID that is not a plain name writes nothing' );
 };
 
 subtest 'what a commit is judged by' => sub {
@@ -338,7 +353,7 @@ subtest 'a pull request is assigned to the account that opens it' => sub {
     my $ready = transcript( prose(), skill( 's2', $PULL ) );
 
     foreach my $command ( 'gh pr create --title x', 'gh pr create --title "x -a y"', 'gh pr create --title x && echo --assignee @me', "gh pr create --body \"\$(cat <<'EOF'\n-a \@me\nEOF\n)\"" ) {
-        like( run_bash( $command, $ready ), qr/--assignee \@me/, "refused: $command" );
+        like( run_bash( $command, $ready ), qr/--assignee[ ]\@me/, "refused: $command" );
     }
     foreach my $command ( 'gh pr create --assignee @me --title x', 'gh pr create --assignee=@me', 'gh pr create -a @me', 'gh pr create -a@me', 'gh pr create --title "a; b" -a @me', "gh pr create --body \"\$(cat <<'EOF'\nwords\nEOF\n)\" --assignee \@me" ) {
         allowed_but_expansions( $command, $ready, "allowed: $command" );
@@ -435,7 +450,7 @@ subtest 'a turn that reads on and on with no edit gets a reminder of debugging-p
     my $post  = sub {
         my ( $t, %more ) = @_;
         my $out = PerlSlop::SkillGates::decide( { hook_event_name => 'PostToolUse', tool_name => 'Bash', tool_input => { command => 'grep x' }, cwd => $root, transcript_path => $t, session_id => 'nudge-a', %more } );
-        return $out && $out->{hookSpecificOutput}{additionalContext};
+        return $out && specific( $out, 'additionalContext' );
     };
 
     ok( !$post->( transcript( said('why?'), @reads ) ), 'nine reads are not enough' );
@@ -466,7 +481,7 @@ subtest 'a repository can ask for more skills in .perl-slop.json' => sub {
     );
     my $root = repo( '.perl-slop.json' => $config, 'lib/Recipe/Foo.pm' => "package Foo;\n1;\n", 'lib/Other.pm' => "package Other;\n1;\n" );
     git( $root, 'add', '-A' );
-    git( $root, 'commit', '-q', '-m', 'config' );
+    git( $root, qw{commit -q -m config} );
 
     my $reading = transcript( reading() );
     like( edit( "$root/lib/Recipe/Foo.pm", $reading ), qr/writing-recipes/, 'a path the config names needs its skill' );
@@ -493,10 +508,11 @@ subtest 'a refusal for a skill that the repository keeps asks the user for /add-
         '.claude/skills/provisioning-recipes/SKILL.md' => "provisioning\n",
     );
     git( $root, 'add', '-A' );
-    git( $root, 'commit', '-q', '-m', 'config' );
+    git( $root, qw{commit -q -m config} );
 
-    my $why = edit( "$root/lib/Recipe/Foo.pm", transcript( reading() ) );
-    like( $why, qr{does[ ]not[ ]know[ ]writing-recipes,[ ]ask[ ]the[ ]user[ ]to[ ]run[ ]/add-dir[ ]\Q$root\E}, 'an edit names the command for the repository' );
+    my $why     = edit( "$root/lib/Recipe/Foo.pm", transcript( reading() ) );
+    my $add_dir = "does not know writing-recipes, ask the user to run /add-dir $root";
+    like( $why, qr{\Q$add_dir\E}, 'an edit names the command for the repository' );
 
     my $read = tool_use( 'rd', 'Read', { file_path => "$root/.claude/skills/writing-recipes/SKILL.md" } );
     like( edit( "$root/lib/Recipe/Foo.pm", transcript( reading(), $read ) ), qr/writing-recipes/, 'and a Read of the file is not a load' );
@@ -513,17 +529,19 @@ subtest 'a refusal for a skill of another plugin asks the user to install it' =>
     my $config = $JSON->encode( { before_edit => { '**.md' => [ 'simple-english:simple-english', 'perl-slop:reading-perl' ] } } );
     my $root   = repo( '.perl-slop.json' => $config, 'README.md' => "x\n" );
     git( $root, 'add', '-A' );
-    git( $root, 'commit', '-q', '-m', 'config' );
+    git( $root, qw{commit -q -m config} );
 
-    my $why = edit( "$root/README.md", transcript() );
-    like( $why, qr{does[ ]not[ ]know[ ]simple-english:simple-english,[ ]the[ ]plugin[ ]simple-english[ ]is[ ]not[ ]enabled}, 'an edit names the plugin that the session lacks' );
-    like( $why, qr{ask[ ]the[ ]user[ ]to[ ]install[ ]and[ ]enable[ ]it[.][ ]+Do[ ]not[ ]change[ ]the[ ]repository},          'and tells the model to ask, not to get around the gate' );
+    my $why   = edit( "$root/README.md", transcript() );
+    my $lacks = 'does not know simple-english:simple-english, the plugin simple-english is not enabled';
+    my $ask   = 'ask the user to install and enable it.';
+    like( $why, qr{\Q$lacks\E},                                       'an edit names the plugin that the session lacks' );
+    like( $why, qr{\Q$ask\E[ ]+Do[ ]not[ ]change[ ]the[ ]repository}, 'and tells the model to ask, not to get around the gate' );
     unlike( $why, qr{plugin[ ]perl-slop[ ]is[ ]not}, 'but not for a skill of this plugin, which is enabled when the hook runs' );
 
     write_file( $root, 'README.md', "y\n" );
     my $config_commit = $JSON->encode( { before_commit => { '**.md' => ['simple-english:simple-english'] } } );
     write_file( $root, '.perl-slop.json', $config_commit );
-    git( $root, 'commit', '-q', '-am', 'commit gate' );
+    git( $root, qw{commit -q -am}, 'commit gate' );
     write_file( $root, 'README.md', "z\n" );
     like( run_bash( "cd $root && git commit -am x", transcript( prose() ) ), qr{the[ ]plugin[ ]simple-english[ ]is[ ]not[ ]enabled}, 'a commit names it too' );
 };
@@ -533,7 +551,7 @@ subtest 'a prompt gets reminders of information-security, and of profiling-perl 
     my $ask  = sub {
         my ( $prompt, $transcript ) = @_;
         my $out = PerlSlop::SkillGates::decide( { hook_event_name => 'UserPromptSubmit', prompt => $prompt, cwd => $root, transcript_path => $transcript } );
-        return $out && $out->{hookSpecificOutput}{additionalContext};
+        return $out && specific( $out, 'additionalContext' );
     };
 
     my $prose = transcript( prose() );
@@ -612,10 +630,10 @@ subtest 'a Bash command that expands a variable, substitutes a command or loops 
     }
 
     my $why = run_bash( 'echo $HOME `date`', transcript() );
-    like( $why, qr/ $EXPANSION_REFUSAL \$HOME [ ] and [ ] `[.]{3}`[.] /xs, 'the refusal names each expansion' );
-    like( $why, qr/ Do [ ] not [ ] put [ ] shell [ ] variables /xs,        'and says what not to do' );
-    like( $why, qr/ write [ ] a [ ] short [ ] script /xs,                  'and how to write the command without them' );
-    like( run_bash( 'kill $(cat pid)', transcript() ), qr/ killing-processes /xs, 'a command that another gate refuses gets that refusal first' );
+    like( $why,                                        qr/ $EXPANSION_REFUSAL \$HOME [ ] and [ ] `[.]{3}`[.] /xs, 'the refusal names each expansion' );
+    like( $why,                                        qr/ Do [ ] not [ ] put [ ] shell [ ] variables /xs,        'and says what not to do' );
+    like( $why,                                        qr/ write [ ] a [ ] short [ ] script /xs,                  'and how to write the command without them' );
+    like( run_bash( 'kill $(cat pid)', transcript() ), qr/ killing-processes /xs,                                 'a command that another gate refuses gets that refusal first' );
 };
 
 subtest 'shell_commands reads a command as bash does' => sub {
@@ -625,7 +643,7 @@ subtest 'shell_commands reads a command as bash does' => sub {
         my ($command) = @_;
         return [
             map {
-                [ [ map { $_->{text} } @{ $_->{words} } ], $_->{writes}, $_->{input} ]
+                [ [ map { $_->{text} } @{ $_->{words} } ], @{$_}{qw{writes input}} ]
             } PerlSlop::SkillGates::shell_commands($command)
         ];
     };
@@ -635,7 +653,7 @@ subtest 'shell_commands reads a command as bash does' => sub {
     is_deeply( $read->("a \\\nb"),                                [ [ [qw{a b}], [], [] ] ],                                                                                                   'a line continuation joins two lines into one command' );
     is_deeply( $read->('a 2>/dev/null >>f 2>&1 >&g <in'),         [ [ ['a'], [qw{/dev/null f g}], [] ] ],                                                                                      'a redirection writes its file, and 2>&1 writes none' );
     is_deeply( $read->('a | b && (c; d) || x `e`'),               [ [ ['a'], [], [] ], [ ['b'], [], [] ], [ ['c'], [], [] ], [ ['d'], [], [] ], [ ['e'], [], [] ], [ [ 'x', q{} ], [], [] ] ], 'pipes, lists, brackets and backquotes each start a command' );
-    is_deeply( $read->('a "x$(b "c)")y" z'),                      [ [ [ 'b', 'c)' ], [], [] ], [ [ 'a', 'xy', 'z' ], [], [] ] ],                                                               'a substitution inside quotes is a command, and adds nothing to its word' );
+    is_deeply( $read->('a "x$(b "c)")y" z'),                      [ [ [ 'b', 'c)' ], [], [] ], [ [qw{a xy z}], [], [] ] ],                                                                     'a substitution inside quotes is a command, and adds nothing to its word' );
     is_deeply( $read->("a <<E; b <<-'F'\none\nE\n\ttwo\n\tF\nc"), [ [ ['a'], [], ["one\n"] ], [ ['b'], [], ["\ttwo\n"] ], [ ['c'], [], [] ] ],                                                 'each heredoc body goes to the command that reads it' );
     is_deeply( $read->("a <<E\nnever ends"),                      [ [ ['a'], [], ['never ends'] ] ],                                                                                           'and a body with no terminator runs to the end' );
     is_deeply( $read->("echo \$((1<<2))\nb"),                     [ [ [ 'echo', q{} ], [], [] ], [ ['b'], [], [] ] ],                                                                          'a << before a number is a shift, and starts no heredoc' );
@@ -694,31 +712,31 @@ SH
     my $root = repo( '.perl-slop.json' => $JSON->encode( { prose_check => 'checks/prose' } ), 'checks/prose' => $check, 'body.md' => "words\nabout bogushost\n", 'clean.md' => "words\n" );
     chmod( 0755, "$root/checks/prose" ) or die $!;
     git( $root, 'add', '-A' );
-    git( $root, 'commit', '-q', '-m', 'config' );
+    git( $root, qw{commit -q -m config} );
 
     my $ready = transcript( prose(), skill( 's2', $PULL ) );
     my $post  = sub { my ($command) = @_; return run_bash( $command, $ready, cwd => $root ) };
 
-    like( $post->('gh issue comment 1 --body "it was bogushost"'), qr/line 6: a name of the fleet/, 'a body that names the fleet is refused, with what the check said' );
+    like( $post->('gh issue comment 1 --body "it was bogushost"'), qr/line[ ]6:[ ]a[ ]name[ ]of[ ]the[ ]fleet/, 'a body that names the fleet is refused, with what the check said' );
     is( $post->(q{gh issue comment 1 --body 'it was $host'}), undef, 'and one that names nothing is allowed' );
-    like( $post->("gh issue create --title x --body-file body.md"),       qr/line 7: a name of the fleet/, 'the content of a --body-file is checked' );
-    like( $post->("gh issue create --title x --body-file=$root/body.md"), qr/a name of the fleet/,         'and of --body-file= with a path' );
-    like( $post->('gh pr create -t x -F body.md -a @me'),                 qr/a name of the fleet/,         'and of -F' );
-    like( $post->('gh api repos/o/r/issues/1/comments -F body=@body.md'), qr/a name of the fleet/,         'and of a gh api field read from a file' );
+    like( $post->("gh issue create --title x --body-file body.md"),       qr/line[ ]7:[ ]a[ ]name[ ]of[ ]the[ ]fleet/, 'the content of a --body-file is checked' );
+    like( $post->("gh issue create --title x --body-file=$root/body.md"), qr/a[ ]name[ ]of[ ]the[ ]fleet/,             'and of --body-file= with a path' );
+    like( $post->('gh pr create -t x -F body.md -a @me'),                 qr/a[ ]name[ ]of[ ]the[ ]fleet/,             'and of -F' );
+    like( $post->('gh api repos/o/r/issues/1/comments -F body=@body.md'), qr/a[ ]name[ ]of[ ]the[ ]fleet/,             'and of a gh api field read from a file' );
     is( $post->('gh issue create --title x --body-file clean.md'), undef, 'a body file that names nothing is allowed' );
-    like( $post->(qq{gh pr create -a \@me --body "\$(cat <<'EOF'\nsee bogushost\nEOF\n)"}), qr/a name of the fleet/, 'and a heredoc body is checked' );
+    like( $post->(qq{gh pr create -a \@me --body "\$(cat <<'EOF'\nsee bogushost\nEOF\n)"}), qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'and a heredoc body is checked' );
     is( $post->('grep -F body.md x && gh issue comment 1 --body y'),                 undef, 'a file named to another program is not prose' );
     is( $post->("mkdir -p bogushost && cd bogushost && git commit -m 'fix \$host'"), undef, 'the directory of a cd is a path, not prose' );
     is( $post->("git -C $root/bogushost commit -m 'fix \$host'"),                    undef, 'and so is the directory of git -C' );
-    like( $post->("printf 'see bogushost\\n' | gh issue create --title x -F -"),         qr/a name of the fleet/, 'the words of a printf that pipes the body in are prose' );
-    like( $post->("cat <<'EOF' | gh issue create --title x -F -\nsee bogushost\nEOF\n"), qr/a name of the fleet/, 'and so is a heredoc that cat pipes in' );
+    like( $post->("printf 'see bogushost\\n' | gh issue create --title x -F -"),         qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'the words of a printf that pipes the body in are prose' );
+    like( $post->("cat <<'EOF' | gh issue create --title x -F -\nsee bogushost\nEOF\n"), qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'and so is a heredoc that cat pipes in' );
 
-    like( $post->("git commit -m 'fix bogushost'"), qr/a name of the fleet/, 'a commit message is checked' );
-    like( $post->('git commit -F body.md'),         qr/a name of the fleet/, 'and a message from a file' );
+    like( $post->("git commit -m 'fix bogushost'"), qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'a commit message is checked' );
+    like( $post->('git commit -F body.md'),         qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'and a message from a file' );
     is( $post->("git commit -m 'fix \$host'"), undef, 'and a message that names nothing is allowed' );
 
     my $mcp = sub { my ($body) = @_; return refused( tool_name => 'mcp__github__add_issue_comment', tool_input => { issue_number => 1, body => $body }, transcript_path => $ready, cwd => $root ) };
-    like( $mcp->('bogushost was down'), qr/a name of the fleet/, 'the input of an MCP tool that posts is checked' );
+    like( $mcp->('bogushost was down'), qr/a[ ]name[ ]of[ ]the[ ]fleet/, 'the input of an MCP tool that posts is checked' );
     is( $mcp->('$host was down'), undef, 'and allowed when it names nothing' );
 
     is( run_bash( 'gh issue comment 1 --body bogushost', $ready, cwd => repo() ), undef, 'a repository with no prose check allows anything' );
@@ -730,15 +748,15 @@ SH
         chmod( 0755, "$other/$name" ) or die $! if $executable;
         return run_bash( 'gh issue comment 1 --body y', $ready, cwd => $other );
     };
-    like( $broken->( 'gone', undef ),                                              qr/gone, is not an executable file/,  'a check that is not there refuses' );
-    like( $broken->( 'plain', "#!/bin/sh\nexit 0\n" ),                             qr/plain, is not an executable file/, 'and so does one that is not executable' );
-    like( $broken->( 'quiet', "#!/bin/sh\nexit 2\n", 'executable' ),               qr/it exited 2 with no reason/,       'a check that fails with nothing to say refuses, and says how it exited' );
-    like( $broken->( 'killed', "#!/bin/sh\nkill -9 \$\$\n", 'executable' ),        qr/it exited 137 with no reason/,     'a check that a signal ends refuses, with the status that a shell reports' );
-    like( $broken->( 'loud', "#!/bin/sh\necho oops >&2\nexit 3\n", 'executable' ), qr/refused this:\noops\n/,            'and what it prints to standard error is the reason' );
+    like( $broken->( 'gone', undef ),                                              qr/gone,[ ]is[ ]not[ ]an[ ]executable[ ]file/,  'a check that is not there refuses' );
+    like( $broken->( 'plain', "#!/bin/sh\nexit 0\n" ),                             qr/plain,[ ]is[ ]not[ ]an[ ]executable[ ]file/, 'and so does one that is not executable' );
+    like( $broken->( 'quiet', "#!/bin/sh\nexit 2\n", 'executable' ),               qr/it[ ]exited[ ]2[ ]with[ ]no[ ]reason/,       'a check that fails with nothing to say refuses, and says how it exited' );
+    like( $broken->( 'killed', "#!/bin/sh\nkill -9 \$\$\n", 'executable' ),        qr/it[ ]exited[ ]137[ ]with[ ]no[ ]reason/,     'a check that a signal ends refuses, with the status that a shell reports' );
+    like( $broken->( 'loud', "#!/bin/sh\necho oops >&2\nexit 3\n", 'executable' ), qr/refused[ ]this:\noops\n/,                    'and what it prints to standard error is the reason' );
     {
         no warnings 'once';    # the hook is required at run time, so perl sees one use
         local $PerlSlop::SkillGates::PROSE_CHECK_SECONDS = 1;
-        like( $broken->( 'stuck', "#!/bin/sh\nexec sleep 30\n", 'executable' ), qr/no answer in 1 seconds/, 'a check that does not answer in time refuses' );
+        like( $broken->( 'stuck', "#!/bin/sh\nexec sleep 30\n", 'executable' ), qr/no[ ]answer[ ]in[ ]1[ ]seconds/, 'a check that does not answer in time refuses' );
     }
 };
 

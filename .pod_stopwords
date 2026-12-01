@@ -30,6 +30,8 @@ autogen
 backend
 backends
 BackPAN
+backquote
+backquotes
 backtick
 basename
 bugtracker
@@ -125,6 +127,7 @@ LTS
 MACs
 makefile
 makefiles
+MCP
 memoize
 memoized
 memoizes
@@ -145,6 +148,7 @@ namespace
 NIC
 NONINFRINGEMENT
 NTP
+NUL
 OAuth
 OOM
 overcommit
@@ -155,6 +159,7 @@ passwordless
 PCI
 PCIe
 PEM
+perl
 perlcritic
 perltidy
 PKI
@@ -169,6 +174,7 @@ recurse
 recursed
 recurses
 recursing
+redirections
 regenerable
 renderer
 repo
@@ -232,6 +238,7 @@ unlink
 unlinked
 unlinking
 unlinks
+untracked
 URI
 URIs
 UUID
@@ -244,4 +251,5 @@ VPN
 VPNs
 WAL
 whitespace
+worktree
 YAML

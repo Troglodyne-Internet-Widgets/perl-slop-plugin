@@ -3,8 +3,8 @@ package PerlSlop::SkillGates;
 
 use 5.014;
 use strict;
-use warnings;
-use re '/aa';
+use warnings;    ## no critic (RequireFatalWarnings) -- main() allows the action when decide() dies, so a fatal warning would turn a refusal into an allow
+use re '/aasx';
 
 use Cwd            ();
 use File::Basename ();
@@ -23,14 +23,14 @@ hooks/skill-gates.pl - refuse an edit, a commit, a post, a signal or a copy unti
 
 =head1 DESCRIPTION
 
-Claude Code runs this as a hook of the perl-slop plugin, for PreToolUse on
-Edit, Write, MultiEdit, NotebookEdit, Bash and MCP tools, and for
-UserPromptSubmit.  It reads the hook's JSON on standard input, and prints a
+Claude Code runs this as a hook of the perl-slop plugin, for C<PreToolUse> on
+Edit, Write, C<MultiEdit>, C<NotebookEdit>, Bash and MCP tools, and for
+C<UserPromptSubmit>.  It reads the hook's JSON on standard input, and prints a
 decision as JSON, or nothing to allow.  F<README.md> says what each gate asks for and why.
 
-It also runs for PostToolUse on the Skill tool, to record the load, and for
-SessionStart after a compaction, to forget the loads before it.  See
-L</record_load(\%input)>.  It runs for PostToolUse on Bash, Read, Grep and Glob
+It also runs for C<PostToolUse> on the Skill tool, to record the load, and for
+C<SessionStart> after a compaction, to forget the loads before it.  See
+L</record_load(\%input)>.  It runs for C<PostToolUse> on Bash, Read, Grep and Glob
 to count the reads of a turn.  See C<read_nudge>.
 
 Before a post or a commit, it also runs the prose check that a repository
@@ -61,7 +61,7 @@ our $PLUGIN = 'perl-slop';
 
 our %BASE = (
     edit   => ['perl-slop:reading-perl'],
-    commit => [ 'perl-slop:data-perl', 'perl-slop:testing-perl', 'perl-slop:reviewing-perl' ],
+    commit => [qw{perl-slop:data-perl perl-slop:testing-perl perl-slop:reviewing-perl}],
     prose  => [ 'perl-slop:information-security', 'perl-slop:situational-awareness' ],
     signal => ['perl-slop:killing-processes'],
     copy   => ['perl-slop:copying-files'],
@@ -70,6 +70,10 @@ our %BASE = (
 );
 
 our $CONFIG_NAME = '.perl-slop.json';
+
+# The tools that change a file, and the tools that only read one.
+our %EDIT_TOOL = map { $_ => 1 } qw{Edit Write MultiEdit NotebookEdit};
+our %READ_TOOL = map { $_ => 1 } qw{Read Grep Glob};
 
 # How long the prose check of a repository can take.  The hook itself has 10
 # seconds in hooks.json, and it also reads the transcript.
@@ -90,16 +94,34 @@ our $JSON_CLASS = ( eval { require Cpanel::JSON::XS; 1 } ? 'Cpanel::JSON::XS' : 
 
 our $PERL_EXT_RX = qr/[.](?:pm|pl|t|psgi)\z/;
 
+# Every pattern in this file is compiled with /x, from the use re at the top,
+# so a literal blank in one is written [ ] and a literal # is written [#].  It
+# is compiled with /s too, so a . matches a newline, and \N is a character
+# that is not one.
+
+# A variable assignment that comes before a program, as in A=1 make.
+our $ASSIGNMENT_RX = qr/ \w+=\S* /;
+
+# A program that runs the program after it, and the reserved words and
+# brackets that a program can follow.
+our $RUNNER_RX  = qr/ sudo | env | xargs | nohup | nice | time | exec | command | timeout\s+\S+ /;
+our $KEYWORD_RX = qr/ then | do | else | [\{!] /;
+
+# One of those, with its own switches and assignments and the blanks after it.
+our $WRAPPER_RX = qr/ (?:$RUNNER_RX|$KEYWORD_RX) (?:\s+(?:-\S+|$ASSIGNMENT_RX))* \s+ /;
+
+# The switch of find that runs a program.
+our $FIND_EXEC_RX = qr/ \s-(?:exec|execdir|ok|okdir)\s+ /;
+
 # Where the program starts in the bare words of one command: after any
 # variable assignments and the programs that run another, or after the -exec
 # of find.  An argument that names a program, as in grep python, is not one.
 our $PROGRAM_RX = qr{
-    (?: \A (?:\w+=\S*\s+)*
-        (?: (?:sudo|env|xargs|nohup|nice|time|exec|command|then|do|else|[\{!]|timeout\s+\S+) (?:\s+(?:-\S+|\w+=\S*))* \s+ )*
-      | \s-(?:exec|execdir|ok|okdir)\s+
+    (?: \A (?:$ASSIGNMENT_RX\s+)* $WRAPPER_RX*
+      | $FIND_EXEC_RX
     )
     (?:\S*/)?
-}x;
+};
 
 # A command that writes the files that it names.  perltidy is left out,
 # because it changes layout and not what the code does.  The -i of perl can
@@ -108,11 +130,10 @@ our $PROGRAM_RX = qr{
 # after any wrapper, since their switch says that they write, but a bare name
 # counts only where the program starts.  A redirection is not here, because it
 # writes only its own file.  See shell_commands.
-our $WRITES_RX = qr{
-    (?:\A|\s|/) sed\s+(?:-\w*\s+)*-\w*i
-  | (?:\A|\s|/) perl[\d.]*\s+(?:-\w+\s+)*-(?![IMmdDexXCV])\w*i
-  | $PROGRAM_RX (?:python[\d.]*|tee|cp|mv|install|patch)(?![\w.-])
-}x;
+our $SED_IN_PLACE_RX    = qr{ (?:\A|\s|/) sed\s+(?:-\w*\s+)*-\w*i };
+our $PERL_IN_PLACE_RX   = qr{ (?:\A|\s|/) perl[\d.]*\s+(?:-\w+\s+)*-(?![IMmdDexXCV])\w*i };
+our $WRITING_PROGRAM_RX = qr{ $PROGRAM_RX (?:python[\d.]*|tee|cp|mv|install|patch)(?![\w.-]) };
+our $WRITES_RX          = qr{ $SED_IN_PLACE_RX | $PERL_IN_PLACE_RX | $WRITING_PROGRAM_RX };
 
 # Where a new command can start in a Bash command line.
 # A newline starts a command as much as a semicolon does.  Without it here,
@@ -122,78 +143,107 @@ our $WRITES_RX = qr{
 our $COMMAND_START_RX = qr/(?:\A|[;&|(\n]|\bthen\b|\bdo\b)\s*/;
 
 # A Bash command that posts to an issue, a pull request, a release or a gist.
-our $PUBLISH_RX = qr{
-    $COMMAND_START_RX
-    (?: gh\s+(?:issue|pr)\s+(?:create|comment|edit|review|close|reopen|merge)
-      | gh\s+(?:release|gist)\s+(?:create|edit)
-      | glab\s+(?:issue|mr)\s+(?:create|note|update|close|reopen|merge)
-    )(?![\w-])
-  | $COMMAND_START_RX
-    gh\s+api\b [^;&|\n]*? \s (?: -[fF] | --(?:raw-)?field | --input | -X\s*(?:POST|PATCH|PUT) | --method[=\s]+(?:POST|PATCH|PUT) )(?![\w-])
-}x;
+# The verbs of gh and glab that post, the switches of gh api that send a field
+# or a body, and the methods that write.
+our $GH_VERB_RX       = qr/ create | comment | edit | review | close | reopen | merge /;
+our $GLAB_VERB_RX     = qr/ create | note | update | close | reopen | merge /;
+our $WRITE_METHOD_RX  = qr/ POST | PATCH | PUT /;
+our $API_SEND_FLAG_RX = qr/ -[fF] | --(?:raw-)?field | --input | -X\s*$WRITE_METHOD_RX | --method[=\s]+$WRITE_METHOD_RX /;
+our $GH_ISSUE_POST_RX = qr{ gh\s+(?:issue|pr)\s+$GH_VERB_RX };
+our $GH_RELEASE_RX    = qr{ gh\s+(?:release|gist)\s+(?:create|edit) };
+our $GLAB_POST_RX     = qr{ glab\s+(?:issue|mr)\s+$GLAB_VERB_RX };
+our $GH_POST_RX       = qr{ (?: $GH_ISSUE_POST_RX | $GH_RELEASE_RX | $GLAB_POST_RX )(?![\w-]) };
+our $GH_API_SEND_RX   = qr{ gh\s+api\b [^;&|\n]*? \s (?:$API_SEND_FLAG_RX)(?![\w-]) };
+our $PUBLISH_RX       = qr{
+    $COMMAND_START_RX $GH_POST_RX
+  | $COMMAND_START_RX $GH_API_SEND_RX
+};
 
 # An MCP tool that posts to an issue, a pull request, a review or a comment,
 # such as mcp__github__add_issue_comment.  Tools that only read are left out.
-our $PUBLISH_VERB_RX = qr/create|add|update|edit|post|submit|reply|merge/;
-our $PUBLISH_NOUN_RX = qr/issue|pull|merge_request|comment|review|discussion|release|note/;
-our $PUBLISH_TOOL_RX = qr/\Amcp__.*(?:$PUBLISH_VERB_RX.*$PUBLISH_NOUN_RX|$PUBLISH_NOUN_RX.*$PUBLISH_VERB_RX)/i;
+# A tool name has no newline, but \N keeps the pattern from crossing one.
+our $PUBLISH_VERB_RX   = qr/ create | add | update | edit | post | submit | reply | merge /;
+our $PUBLISH_THREAD_RX = qr/ issue | pull | merge_request /;
+our $PUBLISH_ITEM_RX   = qr/ comment | review | discussion | release | note /;
+our $PUBLISH_NOUN_RX   = qr/ $PUBLISH_THREAD_RX | $PUBLISH_ITEM_RX /;
+our $PUBLISH_TOOL_RX   = qr/\Amcp__\N*(?:$PUBLISH_VERB_RX\N*$PUBLISH_NOUN_RX|$PUBLISH_NOUN_RX\N*$PUBLISH_VERB_RX)/i;
+
+# sudo and xargs before the program that they run, with their switches.
+our $SUDO_RX  = qr/ sudo\s+(?:-\S+\s+)* /;
+our $XARGS_RX = qr/ xargs\s+(?:-\S+\s+)* /;
 
 # A Bash command that signals a process, or picks processes by pattern.  pgrep
 # is here because a pattern it matches is how the wrong PID gets chosen.
 our $SIGNAL_RX = qr{
     $COMMAND_START_RX
-    (?:sudo\s+(?:-\S+\s+)*)?
-    (?:xargs\s+(?:-\S+\s+)*)?
+    $SUDO_RX?
+    $XARGS_RX?
     (?:kill|pkill|killall|pgrep)(?![\w-])
-}x;
+};
 
 # A Bash command that copies a tree, so that it can fill a disk.  A cp without
 # -r, -R or -a copies files that the command names, and is left out.  A short
 # flag can be in a cluster, as in cp -pr or tar xzf, and tar takes its first
 # word without the dash.  A capital X is the exclude file of tar, not -x.
+# Under /aa, [[:alpha:]] is A-Z and a-z, and [[:alnum:]] adds 0-9.
 our $WORDS_BEFORE_FLAG_RX = qr/(?:[^;&|\n]*?\s)?/;
+our $CP_TREE_FLAG_RX      = qr{ -[[:alpha:]]*[rRa] | --(?:recursive|archive)(?![\w-]) };
+our $TAR_EXTRACT_FLAG_RX  = qr{ -[[:alpha:]]*x | --(?:extract|get)(?![\w-]) };
+our $CP_TREE_RX           = qr{ cp\s+  $WORDS_BEFORE_FLAG_RX $CP_TREE_FLAG_RX };
+our $SCP_TREE_RX          = qr{ scp\s+ $WORDS_BEFORE_FLAG_RX -[[:alnum:]]*r };
+our $TAR_EXTRACT_RX       = qr{ tar\s+ (?: [[:alpha:]]*x[[:alpha:]]*\s | $WORDS_BEFORE_FLAG_RX $TAR_EXTRACT_FLAG_RX ) };
 our $COPY_RX              = qr{
     $COMMAND_START_RX
-    (?:sudo\s+(?:-\S+\s+)*)?
-    (?:xargs\s+(?:-\S+\s+)*)?
+    $SUDO_RX?
+    $XARGS_RX?
     (?: (?:rsync|dd)(?![\w-])
-      | cp\s+  $WORDS_BEFORE_FLAG_RX (?: -[A-Za-z]*[rRa] | --(?:recursive|archive)(?![\w-]) )
-      | scp\s+ $WORDS_BEFORE_FLAG_RX -[A-Za-z0-9]*r
-      | tar\s+ (?: [A-Za-z]*x[A-Za-z]*\s | $WORDS_BEFORE_FLAG_RX (?: -[A-Za-z]*x | --(?:extract|get)(?![\w-]) ) )
+      | $CP_TREE_RX
+      | $SCP_TREE_RX
+      | $TAR_EXTRACT_RX
     )
-}x;
+};
 
 # A Bash command that runs the perl debugger.  -d:Module loads a module such as
 # Devel::NYTProf in place of the debugger, so it is left out.  A switch that
 # takes no argument can come before the d in one word, as in -wd, and -de 0
 # starts the debugger on an expression.
-our $DEBUGGER_RX = qr{
+our $DEBUG_WRAPPER_RX = qr/ sudo | setsid | timeout\s+\S+ | env /;
+our $PERL_PROGRAM_RX  = qr{ (?:\S*/)?perl[\d.]* };
+our $PERL_DEBUG_RX    = qr{ $PERL_PROGRAM_RX\s+ (?:[^\s;&|]+\s+)*? -[wWXcnpastTUl]*d[eE]?(?=\s|\z) };
+our $DEBUGGER_RX      = qr{
     $COMMAND_START_RX
-    (?:\w+=\S*\s+)*
-    (?:(?:sudo|setsid|timeout\s+\S+|env)\s+)*
-    (?:\S*/)?perl[\d.]*\s+ (?:[^\s;&|]+\s+)*? -[wWXcnpastTUl]*d[eE]?(?=\s|\z)
+    (?:$ASSIGNMENT_RX\s+)*
+    (?:$DEBUG_WRAPPER_RX\s+)*
+    $PERL_DEBUG_RX
   | \bPERLDB_OPTS=
-}x;
+};
 
 # A turn that reads this many times with no edit, in a Perl project, gets a
 # reminder of debugging-perl.  Each Read, Grep and Glob is one read, and so is
 # a Bash command that only shows files or history.
 our $READS_BEFORE_NUDGE = 10;
+our $READ_PROGRAM_RX    = qr/ grep | rg | ag | cat | head | tail | ls | find | perldoc | sed\s+-n /;
+our $GIT_READ_RX        = qr/ git\s+(?:-C\s+\S+\s+)?(?:grep|log|show|blame|diff|status) /;
 our $READ_COMMAND_RX    = qr{
     \A\s* (?:cd\s+\S+\s*&&\s*)?
-    (?: grep | rg | ag | cat | head | tail | ls | find | perldoc | sed\s+-n
-      | git\s+(?:-C\s+\S+\s+)?(?:grep|log|show|blame|diff|status) )(?![\w-])
-}x;
+    (?: $READ_PROGRAM_RX | $GIT_READ_RX )(?![\w-])
+};
 
 # A prompt that says that a program did what its code says it cannot do, or
 # that names the debugger.
-our $STUCK_RX = qr{
-    \bdebugger\b | \bperl\s+-d\b | \$DB::single\b | \bstumped\b
-  | \bshould(?:n't|\s+not)?\s+have\s+(?:refused|died|failed|stopped|caught|rejected)\b
-  | \bhow\s+(?:did|does|could|can)\s+(?:it|that|this)\b[^.?!]{0,40}?\b(?:get\s+(?:past|through)|slip|pass(?:es|ed)?)\b
+our $DEBUGGER_WORD_RX = qr{ \bdebugger\b | \bperl\s+-d\b | \$DB::single\b | \bstumped\b }i;
+our $STOP_VERB_RX     = qr{ refused | died | failed | stopped | caught | rejected }i;
+our $SHOULD_HAVE_RX   = qr{ \bshould(?:n't|\s+not)?\s+have\s+$STOP_VERB_RX\b }i;
+our $HOW_DID_IT_RX    = qr{ \bhow\s+(?:did|does|could|can)\s+(?:it|that|this)\b }i;
+our $GOT_PAST_RX      = qr{ \b(?:get\s+(?:past|through)|slip|pass(?:es|ed)?)\b }i;
+our $DID_INDEED_RX    = qr{ \bit\s+did\s+(?:indeed|in\s+fact|actually)\b }i;
+our $STUCK_RX         = qr{
+    $DEBUGGER_WORD_RX
+  | $SHOULD_HAVE_RX
+  | $HOW_DID_IT_RX (?:[^.?!]{0,40}?) $GOT_PAST_RX
   | \bbug\s+is\s+real\b
-  | \bit\s+did\s+(?:indeed|in\s+fact|actually)\b
-}xi;
+  | $DID_INDEED_RX
+}i;
 
 # A loop at the start of one command, in its bare words, after any reserved
 # word that can come before it, as the do of an outer loop can.
@@ -221,19 +271,22 @@ our $PR_CREATE_RX = qr/${COMMAND_START_RX}gh\s+pr\s+create(?![\w-])/;
 # tries them: a line continuation, an escape, a quote, a command or process
 # substitution, a backquote, a redirection, the end of a command, a bracket,
 # blanks, a run of anything else, or a single character that is none of them.
-our $SHELL_TOKEN_RX = qr{\G(
-    \\\n | \\. | ['"`] | [\$<>]\(
-  | &>>? | >> | >[|&] | <<< | <<-? | <[&>] | [<>]
-  | && | \|\| | ;; | \|& | [;&|\n]
+our $REDIRECT_TOKEN_RX = qr{ &>>? | >> | >[|&] | <<< | <<-? | <[&>] | [<>] };
+our $END_TOKEN_RX      = qr{ && | \|\| | ;; | \|& | [;&|\n] };
+our $OPEN_TOKEN_RX     = qr{ \\\n | \\. | ['"`] | [\$<>]\( };
+our $SHELL_TOKEN_RX    = qr{\G(
+    $OPEN_TOKEN_RX
+  | $REDIRECT_TOKEN_RX
+  | $END_TOKEN_RX
   | [()]
   | [ \t]+
   | [^\\'"`\$<>&|;()\s]+
   | .
-)}xs;
+)};
 
-# A token inside double quotes: an escape, the end of the quotes, a command
-# substitution, a backquote, or a run of anything else.
-our $QUOTED_TOKEN_RX = qr/\G(\\[\\"\$`\n]|"|\$\(|`|[^\\"\$`]+|.)/s;
+# A token inside double quotes: an escape, the end of the quotes or a
+# backquote, a command substitution, or a run of anything else.
+our $QUOTED_TOKEN_RX = qr/\G(\\[\\"\$`\n]|["`]|\$\(|[^\\"\$`]+|.)/;
 
 # What follows a $ that expands a parameter: a name, a digit, a special
 # parameter, or the brace of ${...}.
@@ -246,13 +299,13 @@ our $WRITE_REDIRECT_RX = qr/\A(?:>|>>|>\||&>|&>>|<>)\z/;
 our $DESCRIPTOR_RX     = qr/\A(?:\d+|-)\z/;
 
 # The delimiter of a heredoc.  << before a number is a shift, as in $((1<<2)).
-our $HEREDOC_END_RX = qr/\A[A-Za-z_][\w.-]*\z/;
+our $HEREDOC_END_RX = qr/\A[[:alpha:]_][\w.-]*\z/;
 
 # What shell_commands does with each token outside quotes that is not part of a
 # word.  Each is called with the state of the parse and the token.
 our %SHELL_ACTION = (
     "\\\n" => sub { },
-    q{'}   => sub { my ($parse) = @_; $parse->{text} =~ m/\G([^']*)'?/gc; shell_add( $parse, $1, 1 ) },
+    q{'}   => sub { my ($parse) = @_; $parse->{text} =~ m/\G([^']*)'?/gc; shell_add( $parse, $1, 1 ) },    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because it takes the empty string
     q{"}   => sub { my ($parse) = @_; shell_add( $parse, q{}, 1 ); push @{ $parse->{frames} }, { kind => q{"} } },
     '`'    => sub { my ($parse) = @_; shell_frame($parse) eq '`' ? shell_close($parse) : shell_substitute( $parse, '`' ) },
     '$'    => sub { my ($parse) = @_; shell_parameter($parse);   shell_add( $parse, '$', 0 ) },
@@ -266,19 +319,24 @@ our %SHELL_ACTION = (
         } '<(',
         '>('
     ),
-    ( map { $_ => \&shell_end_command } ';', '&',  '|',  '&&', '||', ';;',  '|&' ),
-    ( map { $_ => \&shell_redirect } '>',    '>>', '>|', '>&', '&>', '&>>', '<', '<<', '<<-', '<<<', '<&', '<>' ),
+    ( map { $_ => \&shell_end_command } qw{; & | && || ;; |&} ),
+    ( map { $_ => \&shell_redirect } qw{> >> >| >& &> &>> < << <<- <<< <& <>} ),
 );
 
 # An --assignee among the arguments of gh pr create, and the logins it names.
 our $ASSIGNEE_RX = qr/(?<!\S)(?:--assignee(?:=|\s+|\z)|-a\s*)(\S*)/;
 
 # A prompt about a pull request to somebody else's project.
-our $UPSTREAM_RX = qr/\bupstream\b|\b(?:PR|pull\s+request)s?\s+(?:to|on|for)\s+(?!(?:master|main)\b)\w/i;
+our $PR_TO_RX    = qr/\b(?:PR|pull\s+request)s?\s+(?:to|on|for)\s+/i;
+our $UPSTREAM_RX = qr/\bupstream\b|$PR_TO_RX(?!(?:master|main)\b)\w/i;
 
-our $SLOW_RX = qr/\b(?:slow(?:er|ly|ness)?|profil\w*|time[ds]?[ -]?out|timing out|performance|takes? (?:too )?long|faster)\b/i;
+# A prompt about speed.
+our $SLOW_WORD_RX  = qr/ slow(?:er|ly|ness)? | profil\w* /i;
+our $TIMEOUT_RX    = qr/ time[ds]?[ -]?out | timing[ ]out /i;
+our $TAKES_LONG_RX = qr/ performance | takes?[ ](?:too[ ])?long | faster /i;
+our $SLOW_RX       = qr/\b(?:$SLOW_WORD_RX|$TIMEOUT_RX|$TAKES_LONG_RX)\b/i;
 
-our $SKILL_DIR_RX = qr{Base directory for this skill: \S*/([^/\s]+)\s};
+our $SKILL_DIR_RX = qr{Base[ ]directory[ ]for[ ]this[ ]skill:[ ]\S*/([^/\s]+)\s};
 
 exit main() unless caller;
 
@@ -323,7 +381,7 @@ sub decide {
     my $tool = $input->{tool_name}  // q{};
     my $args = $input->{tool_input} // {};
 
-    if ( List::Util::any { $tool eq $_ } qw{Edit Write MultiEdit NotebookEdit} ) {
+    if ( $EDIT_TOOL{$tool} ) {
         my $file = $args->{file_path} // $args->{notebook_path} // return;
         if ( adds_breakpoint($args) ) {
             my $out = debug_gate($input);
@@ -411,13 +469,13 @@ sub prose_check_gate {
 
     my $check = File::Spec->rel2abs( $named, $root );
     my $about = "The prose check of $root, $named,";
-    return deny("$about is not an executable file.  Ask the user to fix it or to take it out of $CONFIG_NAME.  Do not post or commit another way.") if !-f $check || !-x $check;
+    return deny("$about is not an executable file.  Ask the user to fix it or to take it out of $CONFIG_NAME.  Do not post or commit another way.") if !-f $check || !-x $check;    ## no critic (ValuesAndExpressions::ProhibitFiletest_f ValuesAndExpressions::ProhibitFiletest_rwxRWX) -- exec needs a plain file with the execute bit, and a directory can have that bit too
 
     my ( $status, $said ) = run_prose_check( $check, $root, $prose );
     return if $status == 0;
 
     $said =~ s/\s+\z//;
-    $said = $status < 0 ? "it gave no answer in $PROSE_CHECK_SECONDS seconds" : "it exited $status with no reason" if !length $said;
+    $said = $status < 0 ? "it gave no answer in $PROSE_CHECK_SECONDS seconds" : "it exited $status with no reason" if $said eq q{};
     return deny( "$about refused this:\n$said\n" . 'Take out what it names, then try again.  If the check is wrong, ask the user.  Do not post or commit another way.' );
 }
 
@@ -440,10 +498,12 @@ sub run_prose_check {
     print {$in} $prose;
     close($in) or return ( -1, "could not write its input: $!" );
 
-    my $pid = open( my $out, '-|' ) // return ( -1, "could not start: $!" );
+    my $pid = open( my $out, '-|' ) // return ( -1, "could not start: $!" );    ## no critic (ProhibitPipeOpen InputOutput::RequireBriefOpen) -- a fork with core perl, whose output is read under an alarm, so the handle stays open for the read
     if ( !$pid ) {
-        open( STDIN, '<', $in->filename ) && open( STDERR, '>&', \*STDOUT ) && chdir($root) && exec {$check} $check;
-        POSIX::_exit(127);
+        open( STDIN, '<', $in->filename ) or POSIX::_exit(127);
+        open( STDERR, '>&', \*STDOUT )    or POSIX::_exit(127);
+        chdir($root)                      or POSIX::_exit(127);
+        exec {$check} $check              or POSIX::_exit(127);                 ## no critic (logicLAB::ProhibitShellDispatch) -- running the check that the repository names is what this child is for
     }
 
     my $said = eval {
@@ -456,10 +516,10 @@ sub run_prose_check {
     };
     if ( !defined $said ) {
         kill 'KILL', $pid;
-        close($out);
+        close($out);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the check was killed, so close is false, and the status is -1 whatever it says
         return ( -1, q{} );
     }
-    close($out);
+    close($out);        ## no critic (InputOutput::RequireCheckedSyscalls) -- false for any nonzero exit, and $? is what this returns
     return ( $? & 127 ? 128 + ( $? & 127 ) : $? >> 8, $said );
 }
 
@@ -526,7 +586,7 @@ sub command_prose {
             open( my $fh, '<', File::Spec->rel2abs( $file, $dir ) ) or next;
             push @prose, do { local $/ = undef; <$fh> }
               // q{};
-            close($fh);
+            close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the file is read, and the check judges what was read whatever close says
         }
     }
     return join "\n", @prose;
@@ -583,7 +643,7 @@ sub edit_gate {
         $needed{$_} = 1 for configured( $root, 'before_edit', relative( $root, $file ) );
     }
 
-    my $loaded  = session( $input->{transcript_path}, $input->{session_id} )->{loaded};
+    my $loaded  = loaded_skills($input);
     my @missing = grep { !defined is_loaded( $loaded, $_ ) } sort keys %needed;
     return if !@missing;
 
@@ -617,12 +677,14 @@ sub commit_gate {
     my @changed = changed_files($root);
 
     my %needed = map { $_ => 1 } @{ $BASE{prose} };
-    if ( grep { is_perl( File::Spec->catfile( $root, $_ ) ) } @changed ) {
+    foreach my $path (@changed) {
+        next if !is_perl( File::Spec->catfile( $root, $path ) );
         $needed{$_} = 1 for @{ $BASE{commit} };
+        last;
     }
     $needed{$_} = 1 for map { configured( $root, 'before_commit', $_ ) } @changed;
 
-    my $loaded  = session( $input->{transcript_path}, $input->{session_id} )->{loaded};
+    my $loaded  = loaded_skills($input);
     my $since   = head_time($root) // -1;
     my @missing = grep { ( is_loaded( $loaded, $_ ) // -2 ) <= $since } sort keys %needed;
     return if !@missing;
@@ -647,8 +709,9 @@ sub plugin_advice {
 
     my %of;
     foreach my $skill (@missing) {
-        my ($plugin) = $skill =~ m/\A([^:]+):/;
-        push @{ $of{$plugin} }, $skill if defined $plugin && $plugin ne $PLUGIN;
+        my ( $plugin, $name ) = split m/:/, $skill, 2;
+        next if !defined $name || $plugin eq q{} || $plugin eq $PLUGIN;
+        push @{ $of{$plugin} }, $skill;
     }
     return join q{}, map { "  If the Skill tool does not know @{[ list( @{ $of{$_} } ) ]}, the plugin $_ is not enabled in this session.  Stop, and ask the user to install and enable it.  Do not change the repository, or make the change another way, to get past this gate." } sort keys %of;
 }
@@ -669,7 +732,10 @@ sub add_dir_advice {
 
     my @said;
     foreach my $root (@$roots) {
-        my @kept = grep { -f File::Spec->catfile( $root, '.claude', 'skills', $_, 'SKILL.md' ) } @missing;
+        my @kept;
+        foreach my $skill (@missing) {
+            push @kept, $skill if -e File::Spec->catfile( $root, '.claude', 'skills', $skill, 'SKILL.md' );
+        }
         next if !@kept;
         push @said, "  If the Skill tool does not know @{[ list(@kept) ]}, ask the user to run /add-dir $root, which loads the skills of that repository, then load them.";
     }
@@ -752,7 +818,7 @@ sub is_debugger {
 
 =head2 adds_breakpoint(\%tool_input)
 
-Whether the input of an Edit, Write or MultiEdit puts C<$DB::single> into a
+Whether the input of an Edit, Write or C<MultiEdit> puts C<$DB::single> into a
 file.
 
     my $bool = adds_breakpoint(\%tool_input);
@@ -768,7 +834,7 @@ sub adds_breakpoint {
 
 =head2 read_nudge(\%input)
 
-The PostToolUse output that reminds the model of C<perl-slop:debugging-perl>
+The C<PostToolUse> output that reminds the model of C<perl-slop:debugging-perl>
 once for a prompt, after the turn read C<$READS_BEFORE_NUDGE> times with no
 edit, in a Perl project.  A model that reads on and on without an edit is
 usually stuck on what the program did.  Undef otherwise, or when the skill is
@@ -785,7 +851,8 @@ C<CLAUDE_PLUGIN_DATA> records the prompt that it fired for.
 sub read_nudge {
     my ($input) = @_;
 
-    return if ( $input->{tool_name} // q{} ) !~ m/\A(?:Bash|Read|Grep|Glob)\z/;
+    my $tool = $input->{tool_name} // q{};
+    return if !$READ_TOOL{$tool} && $tool ne 'Bash';
     my $root = checkout_root( $input->{cwd} // q{.} ) // return;
     return if !looks_like_perl_project($root);
 
@@ -795,13 +862,12 @@ sub read_nudge {
     my $file = nudge_file( $input->{session_id} ) // return;
     return if ( read_first_line($file) // q{} ) eq $prompt_at;
 
-    my $loaded = session( $input->{transcript_path}, $input->{session_id} )->{loaded};
-    return if defined is_loaded( $loaded, $BASE{debug}[0] );
+    return if defined is_loaded( loaded_skills($input), $BASE{debug}[0] );
 
     File::Path::make_path( File::Basename::dirname($file) );
     open( my $fh, '>', $file ) or return;
     print {$fh} "$prompt_at\n";
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- a record that did not get written only lets the reminder come again, and this one still goes out
 
     return {
         hookSpecificOutput => {
@@ -815,7 +881,7 @@ sub read_nudge {
 
 The number of reads since the last prompt of the user, after the last
 compaction, and the timestamp of that prompt as the transcript writes it.  An
-Edit, Write, MultiEdit or NotebookEdit sets the count back to 0.
+Edit, Write, C<MultiEdit> or C<NotebookEdit> sets the count back to 0.
 
     my ($reads, $prompt_at) = reads_this_turn($transcript_path);
 
@@ -825,7 +891,7 @@ sub reads_this_turn {
     my ($path) = @_;
 
     return ( 0, q{} ) if !defined $path;
-    open( my $fh, '<', $path ) or return ( 0, q{} );
+    open( my $fh, '<', $path ) or return ( 0, q{} );    ## no critic (InputOutput::RequireBriefOpen) -- the transcript can be tens of megabytes, so it is read a line at a time
     seek_past_compaction($fh);
 
     my $json = $JSON_CLASS->new;
@@ -840,18 +906,19 @@ sub reads_this_turn {
             ( $reads, $prompt_at ) = ( 0, $entry->{timestamp} // q{} );
             next;
         }
-        my $content = ref $entry->{message} eq 'HASH' ? $entry->{message}{content} : undef;
+        my $content = entry_content($entry);
         foreach my $block ( grep { ref eq 'HASH' && ( $_->{type} // q{} ) eq 'tool_use' } @{ ref $content eq 'ARRAY' ? $content : [] } ) {
-            my $name = $block->{name} // q{};
-            if ( $name =~ m/\A(?:Edit|Write|MultiEdit|NotebookEdit)\z/ ) {
+            my $name  = $block->{name} // q{};
+            my $input = $block->{input};
+            if ( $EDIT_TOOL{$name} ) {
                 $reads = 0;
             }
-            elsif ( $name =~ m/\A(?:Read|Grep|Glob)\z/ || ( $name eq 'Bash' && ( $block->{input}{command} // q{} ) =~ $READ_COMMAND_RX ) ) {
+            elsif ( $READ_TOOL{$name} || ( $name eq 'Bash' && ( $input->{command} // q{} ) =~ $READ_COMMAND_RX ) ) {
                 $reads++;
             }
         }
     }
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the lines are read, and what they say does not change with what close says
     return ( $reads, $prompt_at );
 }
 
@@ -884,7 +951,7 @@ sub read_first_line {
     my ($path) = @_;
     open( my $fh, '<', $path ) or return;
     my $line = <$fh>;
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the line is read, and it does not change with what close says
     chomp $line if defined $line;
     return $line;
 }
@@ -907,7 +974,7 @@ sub pr_gate {
 
 Refuses a C<gh pr create> that does not assign the pull request to the account
 that C<PERL_SLOP_ASSIGNEE> names, or to anybody when it names none.  Without it,
-the refusal asks for C<@me>, the account that gh runs as.  A session whose gh
+the refusal asks for C<@me>, the account that C<gh> runs as.  A session whose C<gh>
 runs as a bot names the reviewer there, because GitHub tells nobody of what they
 did themselves.
 
@@ -917,7 +984,7 @@ did themselves.
 
 sub assignee_gate {
     my $wanted = wanted_assignee();
-    return deny( "Pass --assignee $wanted to gh pr create, then run it again.  " . 'PERL_SLOP_ASSIGNEE names the account that reviews these pull requests.' ) if length $wanted;
+    return deny( "Pass --assignee $wanted to gh pr create, then run it again.  " . 'PERL_SLOP_ASSIGNEE names the account that reviews these pull requests.' ) if $wanted ne q{};
     return deny( 'Pass --assignee @me to gh pr create, then run it again.  ' . '@me is the account that gh runs as, so the pull request reaches the inbox of the user.' );
 }
 
@@ -1013,7 +1080,7 @@ compaction.  The refusal tells the model to load them, then to C<$retry>.
 sub load_gate {
     my ( $input, $skills, $action, $retry ) = @_;
 
-    my $loaded  = session( $input->{transcript_path}, $input->{session_id} )->{loaded};
+    my $loaded  = loaded_skills($input);
     my @missing = grep { !defined is_loaded( $loaded, $_ ) } @$skills;
     return if !@missing;
 
@@ -1038,18 +1105,19 @@ in a Perl project, when that skill is not loaded.
 sub prompt_reminder {
     my ($input) = @_;
 
-    my $loaded = session( $input->{transcript_path}, $input->{session_id} )->{loaded};
+    my $loaded = loaded_skills($input);
+    my ( $prompt, $cwd ) = @{$input}{qw{prompt cwd}};
     my @context;
     if ( my @missing = grep { !defined is_loaded( $loaded, $_ ) } @{ $BASE{prose} } ) {
         push @context, "Load @{[ list(@missing) ]} before you reply, and before you write any code, comment, " . 'commit message, issue or pull request.';
     }
-    if ( ( $input->{prompt} // q{} ) =~ $UPSTREAM_RX && !defined is_loaded( $loaded, 'perl-slop:pull-requests' ) ) {
+    if ( ( $prompt // q{} ) =~ $UPSTREAM_RX && !defined is_loaded( $loaded, 'perl-slop:pull-requests' ) ) {
         push @context, 'This can be about a pull request to another project.  If it is, load ' . 'perl-slop:pull-requests before you search, change or write anything for it.';
     }
-    if ( is_about_speed( $input->{prompt}, $input->{cwd} ) && !defined is_loaded( $loaded, 'perl-slop:profiling-perl' ) ) {
+    if ( is_about_speed( $prompt, $cwd ) && !defined is_loaded( $loaded, 'perl-slop:profiling-perl' ) ) {
         push @context, 'This is about speed.  Load perl-slop:profiling-perl before concluding ' . 'anything, and measure before and after a change.';
     }
-    if ( is_about_stuck( $input->{prompt}, $input->{cwd} ) && !defined is_loaded( $loaded, 'perl-slop:debugging-perl' ) ) {
+    if ( is_about_stuck( $prompt, $cwd ) && !defined is_loaded( $loaded, 'perl-slop:debugging-perl' ) ) {
         push @context, 'This can be about a program that did what its code seems not to allow.  If it is, load ' . 'perl-slop:debugging-perl, and run the program to that branch under perl -d rather than read on.';
     }
     return if !@context;
@@ -1095,7 +1163,7 @@ sub is_about_stuck {
 
 =head2 deny($reason)
 
-The PreToolUse output that refuses the call.  Claude Code gives C<$reason> to
+The C<PreToolUse> output that refuses the call.  Claude Code gives C<$reason> to
 the model.
 
     my $output = deny($reason);
@@ -1142,8 +1210,22 @@ sub is_loaded {
     my ($bare) = $name =~ m/([^:]+)\z/;
     my @at     = grep { defined } $loaded->{$name}, $loaded->{$bare};
     return if !@at;
-    my ($last) = sort { $b <=> $a } @at;
-    return $last;
+    return List::Util::max(@at);
+}
+
+=head2 loaded_skills(\%input)
+
+The skills loaded in the session of the hook's C<%input>, each by the time
+when it was last loaded.  See C<session>.
+
+    my $loaded = loaded_skills(\%input);
+
+=cut
+
+sub loaded_skills {
+    my ($input) = @_;
+    my ( $path, $session_id ) = @{$input}{qw{transcript_path session_id}};
+    return session( $path, $session_id )->{loaded};
 }
 
 =head2 session($transcript_path, $session_id)
@@ -1183,14 +1265,14 @@ sub transcript_loads {
     my ( $state, $path ) = @_;
 
     return 0 if !defined $path;
-    open( my $fh, '<', $path ) or return 0;
+    open( my $fh, '<', $path ) or return 0;    ## no critic (InputOutput::RequireBriefOpen) -- the transcript can be tens of megabytes, so it is read a line at a time
     my $since = seek_past_compaction($fh);
 
     my $json = $JSON_CLASS->new;
     while ( my $line = <$fh> ) {
         next if !worth_decoding($line);
         my $entry   = eval { $json->decode($line) } or next;
-        my $content = ref $entry->{message} eq 'HASH' ? $entry->{message}{content} : undef;
+        my $content = entry_content($entry);
         my $at      = entry_time($entry);
 
         if ( defined $content && !ref $content ) {
@@ -1200,8 +1282,23 @@ sub transcript_loads {
             note_block( $state, $_, $at ) for grep { ref eq 'HASH' } @$content;
         }
     }
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the lines are read, and what they say does not change with what close says
     return $since;
+}
+
+=head2 entry_content(\%entry)
+
+The C<content> of the message of a transcript entry, a string or a list of
+blocks, or undef when the entry has no message.
+
+    my $content = entry_content(\%entry);
+
+=cut
+
+sub entry_content {
+    my ($entry) = @_;
+    my $message = $entry->{message};
+    return ref $message eq 'HASH' ? $message->{content} : undef;
 }
 
 =head2 seek_past_compaction($fh)
@@ -1290,7 +1387,9 @@ compaction also carries skill texts, cut short, and does not count.
 sub note_skill_text {
     my ( $state, $text, $at ) = @_;
     return if !defined $text || index( $text, 'invoked EARLIER' ) >= 0;
-    note_load( $state, $1, $at ) while $text =~ m/$SKILL_DIR_RX/g;
+    while ( $text =~ m/$SKILL_DIR_RX/g ) {
+        note_load( $state, $1, $at );
+    }
     return;
 }
 
@@ -1303,39 +1402,45 @@ already recorded.
 
 sub note_load {
     my ( $state, $name, $at ) = @_;
-    my $known = $state->{loaded}{$name};
-    $state->{loaded}{$name} = $at if !defined $known || $at > $known;
+    my $loaded = $state->{loaded};
+    my $known  = $loaded->{$name};
+    $loaded->{$name} = $at if !defined $known || $at > $known;
     return;
 }
 
 =head2 record_load(\%input)
 
-For PostToolUse on the Skill tool.  Appends the skill and the time to the file
+For C<PostToolUse> on the Skill tool.  Appends the skill and the time to the file
 of loads for the session, which C<recorded_loads> reads.  Returns undef, so
 the hook prints nothing.
 
 The hook runs just after the load, so the record is there for the next call.
 The transcript can take longer.  See C<session>.
 
+The record is best effort.  If it is not written, the transcript still shows
+the load later, and a gate refuses at most once more.  So a failure here is
+not checked.
+
 =cut
 
 sub record_load {
     my ($input) = @_;
 
-    my $skill = ref $input->{tool_input} eq 'HASH' ? $input->{tool_input}{skill} : undef;
+    my $args  = $input->{tool_input};
+    my $skill = ref $args eq 'HASH' ? $args->{skill} : undef;
     my $file  = loads_file( $input->{session_id} );
     return if !defined $skill || !defined $file;
 
     File::Path::make_path( File::Basename::dirname($file) );
     open( my $fh, '>>', $file ) or return;
     print {$fh} JSON::PP->new->canonical->encode( { skill => $skill, at => Time::HiRes::time() } ), "\n";
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the record is best effort, see the POD
     return;
 }
 
 =head2 forget_loads(\%input)
 
-For SessionStart.  After a compaction, removes the file of loads for the
+For C<SessionStart>.  After a compaction, removes the file of loads for the
 session, because a compaction takes the skills out of the context.  Returns
 undef.
 
@@ -1365,10 +1470,12 @@ sub recorded_loads {
     open( my $fh, '<', $file ) or return;
     while ( my $line = <$fh> ) {
         my $load = eval { JSON::PP->new->decode($line) } or next;
-        next if ref $load ne 'HASH' || !defined $load->{skill} || ( $load->{at} // 0 ) <= $since;
-        note_load( $state, $load->{skill}, $load->{at} );
+        next if ref $load ne 'HASH';
+        my ( $skill, $at ) = @{$load}{qw{skill at}};
+        next if !defined $skill || ( $at // 0 ) <= $since;
+        note_load( $state, $skill, $at );
     }
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the lines are read, and what they say does not change with what close says
     return;
 }
 
@@ -1401,9 +1508,9 @@ undef when it has no commit or there is no C<git> on the C<PATH>.
 
 sub head_time {
     my ($root) = @_;
-    open( my $git, '-|', 'git', '-C', $root, 'log', '-1', '--format=%ct', 'HEAD' ) or return;
+    open( my $git, '-|', qw{git -C}, $root, qw{log -1 --format=%ct HEAD} ) or return;    ## no critic (ProhibitPipeOpen) -- core-only, and what git prints is the answer
     my $time = <$git>;
-    close($git);
+    close($git);                                                                         ## no critic (InputOutput::RequireCheckedSyscalls) -- false when git exits nonzero, as in a checkout with no commit, and then it printed no time
     return defined $time && $time =~ m/\A(\d+)/ ? $1 : undef;
 }
 
@@ -1454,7 +1561,7 @@ sub is_unassigned_pr {
 
     my @assignees = map { split m/[,]/ } $args =~ m/$ASSIGNEE_RX/g;
     my $wanted    = wanted_assignee();
-    return !@assignees if !length $wanted;
+    return !@assignees if $wanted eq q{};
     return !List::Util::any { lc $_ eq lc $wanted } @assignees;
 }
 
@@ -1558,7 +1665,8 @@ sub shell_commands {
         if   ( shell_frame($parse) eq q{"} ) { shell_quoted_token($parse) }
         else                                 { shell_token($parse) }
     }
-    while ( my $frame = $parse->{frames}[-1] ) {
+    my $frames = $parse->{frames};
+    while ( my $frame = $frames->[-1] ) {
         if   ( $frame->{outer} ) { shell_close($parse) }
         else                     { pop @{ $parse->{frames} } }
     }
@@ -1578,12 +1686,12 @@ of a word.
 sub shell_token {
     my ($parse) = @_;
     $parse->{text} =~ m/$SHELL_TOKEN_RX/gc;
-    my $token = $1;
+    my $token = $1;    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because its last branch takes any character
 
     if ( my $action = $SHELL_ACTION{$token} ) { return $action->( $parse, $token ) }
-    return shell_add( $parse, $1, 1 ) if $token =~ m/\A\\(.)\z/s;
-    return shell_end_word($parse)     if $token =~ m/\A[ \t]/;
-    if ( !$parse->{word} && $token =~ m/\A#/ ) {
+    return shell_add( $parse, substr( $token, 1 ), 1 ) if is_escape($token);
+    return shell_end_word($parse)                      if $token =~ m/\A[ \t]/;
+    if ( !$parse->{word} && $token =~ m/\A[#]/ ) {
         $parse->{text} =~ m/\G[^\n]*/gc;
         return;
     }
@@ -1602,13 +1710,31 @@ a newline, and is kept before anything else.
 sub shell_quoted_token {
     my ($parse) = @_;
     $parse->{text} =~ m/$QUOTED_TOKEN_RX/gc;
-    my $token = $1;
+    my $token = $1;    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because its last branch takes any character
 
-    return pop @{ $parse->{frames} }                     if $token eq q{"};
-    return shell_substitute( $parse, $token )            if $token eq '$(' || $token eq '`';
-    shell_parameter($parse)                              if $token eq '$';
-    return shell_add( $parse, $1 eq "\n" ? q{} : $1, 1 ) if $token =~ m/\A\\(.)\z/s;
+    return pop @{ $parse->{frames} }          if $token eq q{"};
+    return shell_substitute( $parse, $token ) if $token eq '$(' || $token eq '`';
+    shell_parameter($parse)                   if $token eq '$';
+    if ( is_escape($token) ) {
+        my $char = substr $token, 1;
+        return shell_add( $parse, $char eq "\n" ? q{} : $char, 1 );
+    }
     return shell_add( $parse, $token, 1 );
+}
+
+=head2 is_escape($token)
+
+Whether a token of C<shell_token> or C<shell_quoted_token> is a backslash and
+the one character that it escapes.  A backslash at the end of the text is a
+token of one character, and escapes nothing.
+
+    my $bool = is_escape($token);
+
+=cut
+
+sub is_escape {
+    my ($token) = @_;
+    return length $token == 2 && substr( $token, 0, 1 ) eq '\\';
 }
 
 =head2 shell_simple()
@@ -1634,7 +1760,8 @@ string at the top.
 
 sub shell_frame {
     my ($parse) = @_;
-    my $frame = $parse->{frames}[-1] // return q{};
+    my $frames  = $parse->{frames};
+    my $frame   = $frames->[-1] // return q{};
     return $frame->{kind};
 }
 
@@ -1888,7 +2015,10 @@ sub words_after {
     my ( $words, $rx ) = @_;
     bare_text($words) =~ $rx or return;
     my ( $at, $i ) = ( $+[0], 0 );
-    $at -= length( $words->[ $i++ ]{bare} ) + 1 while $i < @$words && $at > 0;
+    while ( $i < @$words && $at > 0 ) {
+        my $word = $words->[ $i++ ];
+        $at -= length( $word->{bare} ) + 1;
+    }
     return [ @{$words}[ $i .. $#$words ] ];
 }
 
@@ -1950,7 +2080,11 @@ sub written_perl_files {
 
     my %seen;
     my @files = grep { !$seen{$_}++ } map { m{((?:[\w.~/-]+/)?[\w.-]+[.](?:pm|pl|t|psgi))\b}g } @named;
-    return map { File::Spec->file_name_is_absolute($_) ? $_ : File::Spec->catfile( $dir, $_ ) } @files;
+    my @paths;
+    foreach my $file (@files) {
+        push @paths, File::Spec->file_name_is_absolute($file) ? $file : File::Spec->catfile( $dir, $file );
+    }
+    return @paths;
 }
 
 =head2 is_perl($file, $content)
@@ -1972,9 +2106,9 @@ sub is_perl {
     }
     elsif ( open( my $fh, '<', $file ) ) {
         $first = <$fh>;
-        close($fh);
+        close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the line is read, and it does not change with what close says
     }
-    return defined $first && $first =~ m/\A#!.*\bperl\b/;
+    return defined $first && $first =~ m/\A[#]!.*\bperl\b/;
 }
 
 =head2 checkout_root($path)
@@ -1991,12 +2125,12 @@ sub checkout_root {
     my ($path) = @_;
     my $dir = File::Spec->rel2abs($path);
     $dir = File::Basename::dirname($dir) if !-d $dir;
-    while (1) {
-        return $dir if -e File::Spec->catfile( $dir, '.git' );
+    while ( !-e File::Spec->catfile( $dir, '.git' ) ) {
         my $up = File::Basename::dirname($dir);
         return if $up eq $dir;
         $dir = $up;
     }
+    return $dir;
 }
 
 =head2 relative($root, $file)
@@ -2028,9 +2162,12 @@ commit.
 
 sub changed_files {
     my ($root) = @_;
-    open( my $git, '-|', 'git', '-C', $root, 'status', '--porcelain', '--untracked-files=all' ) or return;
-    my @files = map { m/\A..\s(?:.*\s->\s)?(.+)\z/ ? $1 : () } map { s/\s+\z//r } <$git>;
-    close($git);
+    open( my $git, '-|', qw{git -C}, $root, qw{status --porcelain --untracked-files=all} ) or return;    ## no critic (ProhibitPipeOpen) -- core-only, and what git prints is the answer
+    my @files;
+    while ( my $line = <$git> ) {
+        push @files, $1 if ( $line =~ s/\s+\z//r ) =~ m/\A..\s(?:.*\s->\s)?(.+)\z/;
+    }
+    close($git);                                                                                         ## no critic (InputOutput::RequireCheckedSyscalls) -- false when git exits nonzero, and then it printed no file
     return map { s/\A"(.*)"\z/$1/r } @files;
 }
 
@@ -2047,12 +2184,12 @@ sub configured {
     my ( $root, $gate, $path ) = @_;
     return if !defined $root || !defined $path;
 
-    my $config = config($root);
-    return if ref $config->{$gate} ne 'HASH';
+    my $globs = config($root)->{$gate};
+    return if ref $globs ne 'HASH';
 
     my @skills;
-    foreach my $glob ( sort keys %{ $config->{$gate} } ) {
-        my $names = $config->{$gate}{$glob};
+    foreach my $glob ( sort keys %$globs ) {
+        my $names = $globs->{$glob};
         push @skills, ref $names eq 'ARRAY' ? @$names : $names if $path =~ glob_rx($glob);
     }
     return @skills;
@@ -2071,7 +2208,7 @@ sub config {
     my ($root) = @_;
     open( my $fh, '<', File::Spec->catfile( $root, $CONFIG_NAME ) ) or return {};
     my $config = read_json($fh);
-    close($fh);
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the file is read, and what it says does not change with what close says
     return ref $config eq 'HASH' ? $config : {};
 }
 
@@ -2101,7 +2238,7 @@ one character of a name.
 
 sub glob_rx {
     my ($glob) = @_;
-    my $rx     = join q{}, map { $_ eq '**' ? '.*' : $_ eq '*' ? '[^/]*' : $_ eq '?' ? '[^/]' : quotemeta } split m/(\*\*|\*|\?)/, $glob;
+    my $rx     = join q{}, map { $_ eq '**' ? '\N*' : $_ eq '*' ? '[^/]*' : $_ eq '?' ? '[^/]' : quotemeta } split m/(\*\*|[*?])/, $glob;
     return qr/\A$rx\z/;
 }
 
@@ -2115,7 +2252,9 @@ Whether C<$root> has the files of a Perl distribution, or a F<lib/>.
 
 sub looks_like_perl_project {
     my ($root) = @_;
-    return 1 if grep { -e File::Spec->catfile( $root, $_ ) } qw{dist.ini Makefile.PL Build.PL cpanfile META.json};
+    foreach my $name (qw{dist.ini Makefile.PL Build.PL cpanfile META.json}) {
+        return 1 if -e File::Spec->catfile( $root, $name );
+    }
     return -d File::Spec->catdir( $root, 'lib' );
 }
 
