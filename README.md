@@ -63,6 +63,21 @@ apply to every project, Perl or not.
   Claude run gh as a bot, set `PERL_SLOP_ASSIGNEE` to your login in the `env`
   of the settings of Claude Code.  Then the gate refuses a pull request that
   is not assigned to that login, `@me` included.
+- A Bash command that expands a shell variable, substitutes a command, or
+  loops is refused, whatever skills are loaded.  This covers `$NAME`, `$?`,
+  `${...}`, `$(...)`, `$((...))` and backquotes.  It covers them inside double
+  quotes too, and in the body of a heredoc whose delimiter is not quoted.  A
+  `for`, `while`, `until` or `select` at the start of a command is refused.
+  So is the script of `bash -c`, `sh -c` and `eval`.  If a value is empty or
+  unset when the command runs, the command does something else.  For example,
+  if `$dir` is empty, `rm -rf "$dir/"` becomes `rm -rf /`.  So nobody can
+  review the command that runs, and neither can the permission rules of
+  Claude Code.  The refusal gives the model three ways out.  It can write each
+  value out, unroll a loop, or write a script to its scratch directory.
+  Text in single quotes is literal, so `awk '{print $2}'` and `perl -e '...'`
+  are allowed.  A variable assignment such as `FOO=bar make` is allowed too.
+  The hook runs this gate after the others, so a command first learns which
+  skills it needs.  The gate does not read the remote command of `ssh`.
 - Before a Bash command that runs `kill`, `pkill`, `killall` or `pgrep`,
   `perl-slop:killing-processes`, for a process in any language.  This covers
   those commands after `sudo` or `xargs`, and in a command substitution.

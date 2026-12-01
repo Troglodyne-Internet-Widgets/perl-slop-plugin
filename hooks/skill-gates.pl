@@ -19,7 +19,7 @@ use Time::Local    ();
 
 =head1 NAME
 
-hooks/skill-gates.pl - refuse an edit, a commit, a post, a signal or a copy until the skills that it needs are loaded
+hooks/skill-gates.pl - refuse an edit, a commit, a post, a signal or a copy until the skills that it needs are loaded, and a Bash command that expands a variable
 
 =head1 DESCRIPTION
 
@@ -60,13 +60,13 @@ stopping work.  C<PERL_SLOP_GATES=0> in the environment turns it off.
 our $PLUGIN = 'perl-slop';
 
 our %BASE = (
-    edit     => ['perl-slop:reading-perl'],
-    commit   => [ 'perl-slop:data-perl', 'perl-slop:testing-perl', 'perl-slop:reviewing-perl' ],
-    prose    => [ 'perl-slop:information-security', 'perl-slop:situational-awareness' ],
-    signal   => ['perl-slop:killing-processes'],
-    copy     => ['perl-slop:copying-files'],
-    pr       => ['perl-slop:pull-requests'],
-    debug    => ['perl-slop:debugging-perl'],
+    edit   => ['perl-slop:reading-perl'],
+    commit => [ 'perl-slop:data-perl', 'perl-slop:testing-perl', 'perl-slop:reviewing-perl' ],
+    prose  => [ 'perl-slop:information-security', 'perl-slop:situational-awareness' ],
+    signal => ['perl-slop:killing-processes'],
+    copy   => ['perl-slop:copying-files'],
+    pr     => ['perl-slop:pull-requests'],
+    debug  => ['perl-slop:debugging-perl'],
 );
 
 our $CONFIG_NAME = '.perl-slop.json';
@@ -152,7 +152,7 @@ our $SIGNAL_RX = qr{
 # flag can be in a cluster, as in cp -pr or tar xzf, and tar takes its first
 # word without the dash.  A capital X is the exclude file of tar, not -x.
 our $WORDS_BEFORE_FLAG_RX = qr/(?:[^;&|\n]*?\s)?/;
-our $COPY_RX = qr{
+our $COPY_RX              = qr{
     $COMMAND_START_RX
     (?:sudo\s+(?:-\S+\s+)*)?
     (?:xargs\s+(?:-\S+\s+)*)?
@@ -195,6 +195,25 @@ our $STUCK_RX = qr{
   | \bit\s+did\s+(?:indeed|in\s+fact|actually)\b
 }xi;
 
+# A loop at the start of one command, in its bare words, after any reserved
+# word that can come before it, as the do of an outer loop can.
+our $RESERVED_RX = qr/ (?:then|do|else|elif|time|[!{]) \s+ /xs;
+our $LOOP_RX     = qr/ \A $RESERVED_RX* (for|while|until|select) (?=\s|\z) /xs;
+
+# A shell that runs the word after its -c, and eval, which runs its words.
+our $INNER_SHELL_RX = qr/ $PROGRAM_RX (?:ba|da|[kz])? sh \s+ (?:-\S+\s+)*? -[[:alpha:]]*c (?=\s|\z) /xs;
+our $EVAL_RX        = qr/ $PROGRAM_RX eval (?=\s|\z) /xs;
+
+# How to write a Bash command that expansion_gate refused.
+our $EXPANSION_ADVICE = join q{  },
+  'Do not put shell variables, command substitutions or loops in a Bash call.',
+  'A value that is empty or unset when it runs changes what the command does, as rm -rf "$dir/" becomes rm -rf / when $dir is empty.',
+  'Write each path and value out literally.',
+  'Read the output of one command, then write the value into the next.',
+  'Unroll a loop into one command for each item, in one call or in several.',
+  'If the command needs logic, write a short script to your scratch directory, with the values in it, and run that file.',
+  'A $ in single quotes, as in awk \'{print $2}\', is literal and allowed.';
+
 # The start of a gh pr create, in the bare words of one command.
 our $PR_CREATE_RX = qr/${COMMAND_START_RX}gh\s+pr\s+create(?![\w-])/;
 
@@ -216,6 +235,11 @@ our $SHELL_TOKEN_RX = qr{\G(
 # substitution, a backquote, or a run of anything else.
 our $QUOTED_TOKEN_RX = qr/\G(\\[\\"\$`\n]|"|\$\(|`|[^\\"\$`]+|.)/s;
 
+# What follows a $ that expands a parameter: a name, a digit, a special
+# parameter, or the brace of ${...}.
+our $PARAMETER_TAIL_RX = qr/ [[:alpha:]_]\w* | [[:digit:]?#\@*!\$-] | \{ /xs;
+our $PARAMETER_RX      = qr/ \A ($PARAMETER_TAIL_RX) /xs;
+
 # The redirections that write the file that follows them.  >& writes one only
 # when what follows it is not a descriptor, as the 1 of 2>&1 is.
 our $WRITE_REDIRECT_RX = qr/\A(?:>|>>|>\||&>|&>>|<>)\z/;
@@ -230,13 +254,20 @@ our %SHELL_ACTION = (
     "\\\n" => sub { },
     q{'}   => sub { my ($parse) = @_; $parse->{text} =~ m/\G([^']*)'?/gc; shell_add( $parse, $1, 1 ) },
     q{"}   => sub { my ($parse) = @_; shell_add( $parse, q{}, 1 ); push @{ $parse->{frames} }, { kind => q{"} } },
-    '`'    => sub { my ($parse) = @_; shell_frame($parse) eq '`' ? shell_close($parse) : shell_open( $parse, '`' ) },
+    '`'    => sub { my ($parse) = @_; shell_frame($parse) eq '`' ? shell_close($parse) : shell_substitute( $parse, '`' ) },
+    '$'    => sub { my ($parse) = @_; shell_parameter($parse);   shell_add( $parse, '$', 0 ) },
     '('    => sub { my ($parse) = @_; shell_end_command($parse); push @{ $parse->{frames} }, { kind => '(' } },
     ')'    => \&shell_close_bracket,
     "\n"   => sub { my ($parse) = @_; shell_end_command($parse); shell_bodies($parse) },
-    ( map { $_ => sub { shell_open( $_[0], '$(' ) } } '$(', '<(', '>(' ),
-    ( map { $_ => \&shell_end_command } ';', '&', '|', '&&', '||', ';;', '|&' ),
-    ( map { $_ => \&shell_redirect } '>', '>>', '>|', '>&', '&>', '&>>', '<', '<<', '<<-', '<<<', '<&', '<>' ),
+    '$('   => sub { shell_substitute( $_[0], '$(' ) },
+    (
+        map {
+            $_ => sub { shell_open( $_[0], '$(' ) }
+        } '<(',
+        '>('
+    ),
+    ( map { $_ => \&shell_end_command } ';', '&',  '|',  '&&', '||', ';;',  '|&' ),
+    ( map { $_ => \&shell_redirect } '>',    '>>', '>|', '>&', '&>', '&>>', '<', '<<', '<<-', '<<<', '<&', '<>' ),
 );
 
 # An --assignee among the arguments of gh pr create, and the logins it names.
@@ -303,40 +334,57 @@ sub decide {
 
     if ( $tool eq 'Bash' ) {
         my $command = $args->{command} // return;
-        my $dir     = command_dir( $command, $input->{cwd} );
-        if ( is_commit($command) ) {
-            my $out = commit_gate( $input, $dir ) // prose_check_gate( $dir, command_prose( $command, $dir ) );
-            return $out if $out;
-        }
-        if ( is_signal($command) ) {
-            my $out = signal_gate($input);
-            return $out if $out;
-        }
-        if ( is_copy($command) ) {
-            my $out = copy_gate($input);
-            return $out if $out;
-        }
-        if ( is_debugger($command) ) {
-            my $out = debug_gate($input);
-            return $out if $out;
-        }
-        if ( defined pr_create_args($command) ) {
-            my $out = pr_gate($input);
-            return $out if $out;
-        }
-        if ( is_publish($command) ) {
-            my $out = publish_gate($input) // prose_check_gate( $dir, command_prose( $command, $dir ) );
-            return $out            if $out;
-            return assignee_gate() if is_unassigned_pr($command);
-            return;
-        }
-        my @files = written_perl_files( $command, $dir );
-        return edit_gate( $input, [ map { [$_] } @files ] ) if @files;
+        return bash_gate( $input, $command ) // expansion_gate($command);
     }
 
     if ( $tool =~ $PUBLISH_TOOL_RX ) {
         return publish_gate($input) // prose_check_gate( $input->{cwd} // Cwd::getcwd(), join( "\n", strings_in($args) ) );
     }
+    return;
+}
+
+=head2 bash_gate(\%input, $command)
+
+The refusal of the first gate that asks for something before the Bash
+C<$command>: a skill, the prose check of the repository, or an assignee.
+Undef when none does.  C<decide> runs C<expansion_gate> after it, so a
+command learns first what it needs, and then how to write it.
+
+    my $output = bash_gate(\%input, $command);
+
+=cut
+
+sub bash_gate {
+    my ( $input, $command ) = @_;
+    my $dir = command_dir( $command, $input->{cwd} );
+    if ( is_commit($command) ) {
+        my $out = commit_gate( $input, $dir ) // prose_check_gate( $dir, command_prose( $command, $dir ) );
+        return $out if $out;
+    }
+    if ( is_signal($command) ) {
+        my $out = signal_gate($input);
+        return $out if $out;
+    }
+    if ( is_copy($command) ) {
+        my $out = copy_gate($input);
+        return $out if $out;
+    }
+    if ( is_debugger($command) ) {
+        my $out = debug_gate($input);
+        return $out if $out;
+    }
+    if ( defined pr_create_args($command) ) {
+        my $out = pr_gate($input);
+        return $out if $out;
+    }
+    if ( is_publish($command) ) {
+        my $out = publish_gate($input) // prose_check_gate( $dir, command_prose( $command, $dir ) );
+        return $out            if $out;
+        return assignee_gate() if is_unassigned_pr($command);
+        return;
+    }
+    my @files = written_perl_files( $command, $dir );
+    return edit_gate( $input, [ map { [$_] } @files ] ) if @files;
     return;
 }
 
@@ -476,7 +524,8 @@ sub command_prose {
             }
             next if !defined $file || $file eq '-';
             open( my $fh, '<', File::Spec->rel2abs( $file, $dir ) ) or next;
-            push @prose, do { local $/ = undef; <$fh> } // q{};
+            push @prose, do { local $/ = undef; <$fh> }
+              // q{};
             close($fh);
         }
     }
@@ -601,9 +650,7 @@ sub plugin_advice {
         my ($plugin) = $skill =~ m/\A([^:]+):/;
         push @{ $of{$plugin} }, $skill if defined $plugin && $plugin ne $PLUGIN;
     }
-    return join q{}, map {
-        "  If the Skill tool does not know @{[ list( @{ $of{$_} } ) ]}, the plugin $_ is not enabled in this session.  Stop, and ask the user to install and enable it.  Do not change the repository, or make the change another way, to get past this gate."
-    } sort keys %of;
+    return join q{}, map { "  If the Skill tool does not know @{[ list( @{ $of{$_} } ) ]}, the plugin $_ is not enabled in this session.  Stop, and ask the user to install and enable it.  Do not change the repository, or make the change another way, to get past this gate." } sort keys %of;
 }
 
 =head2 add_dir_advice(\@roots, @missing)
@@ -714,8 +761,8 @@ file.
 
 sub adds_breakpoint {
     my ($args) = @_;
-    my @edits = ref $args->{edits} eq 'ARRAY' ? grep { ref eq 'HASH' } @{ $args->{edits} } : ();
-    my @text  = grep { defined } $args->{content}, $args->{new_string}, $args->{new_source}, map { $_->{new_string} } @edits;
+    my @edits  = ref $args->{edits} eq 'ARRAY' ? grep { ref eq 'HASH' } @{ $args->{edits} } : ();
+    my @text   = grep { defined } $args->{content}, $args->{new_string}, $args->{new_source}, map { $_->{new_string} } @edits;
     return List::Util::any { m/\$DB::single\b/ } @text;
 }
 
@@ -759,8 +806,7 @@ sub read_nudge {
     return {
         hookSpecificOutput => {
             hookEventName     => 'PostToolUse',
-            additionalContext => "This turn read the code $reads times with no edit.  If the program did something that the code seems not to allow, "
-              . 'stop reading and load perl-slop:debugging-perl, then run the program to that branch under perl -d.',
+            additionalContext => "This turn read the code $reads times with no edit.  If the program did something that the code seems not to allow, " . 'stop reading and load perl-slop:debugging-perl, then run the program to that branch under perl -d.',
         },
     };
 }
@@ -873,6 +919,74 @@ sub assignee_gate {
     my $wanted = wanted_assignee();
     return deny( "Pass --assignee $wanted to gh pr create, then run it again.  " . 'PERL_SLOP_ASSIGNEE names the account that reviews these pull requests.' ) if length $wanted;
     return deny( 'Pass --assignee @me to gh pr create, then run it again.  ' . '@me is the account that gh runs as, so the pull request reaches the inbox of the user.' );
+}
+
+=head2 expansion_gate($command)
+
+Refuses a Bash command that expands a parameter, substitutes a command, or
+loops, whatever skills are loaded.  See C<command_expansions>.  A value that
+is empty or unset when the command runs changes what it does, as
+C<rm -rf "$dir/"> does when C<$dir> is empty, and nobody reviewed the command
+that it became.  The refusal says how to write the command without them.
+
+    my $output = expansion_gate($command);
+
+=cut
+
+sub expansion_gate {
+    my ($command) = @_;
+    my @found = command_expansions($command) or return;
+    return deny( 'This command has ' . list(@found) . ".  $EXPANSION_ADVICE" );
+}
+
+=head2 command_expansions($command)
+
+What a Bash command expands or loops over, once each, in order: each
+parameter, such as C<$HOME>, C<$?> or C<${...}>, each command substitution and
+arithmetic expansion, and a loop that starts a command.  Text in single quotes,
+or in the body of a heredoc with a quoted delimiter, is literal and does not
+count.  The script of C<bash -c>, C<sh -c> or C<eval> counts, because that
+shell expands it when it runs.
+
+    my @names = command_expansions('echo "$HOME"');    # ('$HOME')
+
+=cut
+
+sub command_expansions {
+    my ($command) = @_;
+    my ( @names, @scripts );
+    @scripts = ($command);
+    while ( defined( my $script = shift @scripts ) ) {
+        foreach my $simple ( shell_commands($script) ) {
+            push @names, @{ $simple->{expansions} };
+            push @names, ( $1 eq 'until' ? 'an' : 'a' ) . " $1 loop" if bare_text( $simple->{words} ) =~ $LOOP_RX;
+            my $inner = inner_script( $simple->{words} );
+            push @scripts, $inner if defined $inner;
+        }
+    }
+    my %seen;
+    return grep { !$seen{$_}++ } @names;
+}
+
+=head2 inner_script(\@words)
+
+The script that one command hands to another shell: the word after the C<-c>
+of C<bash>, C<sh>, C<dash>, C<ksh> or C<zsh>, or the words of C<eval> joined
+with spaces.  Undef for any other command.
+
+    my $script = inner_script($simple->{words});
+
+=cut
+
+sub inner_script {
+    my ($words) = @_;
+    my $after = words_after( $words, $INNER_SHELL_RX );
+    if ($after) {
+        my ($script) = map { $_->{text} } @$after;
+        return $script;
+    }
+    $after = words_after( $words, $EVAL_RX ) // return;
+    return join q{ }, map { $_->{text} } @$after;
 }
 
 =head2 wanted_assignee()
@@ -1271,7 +1385,7 @@ becomes part of a path.
 
 sub loads_file {
     my ($session_id) = @_;
-    return if !defined $session_id || $session_id !~ m/\A[\w-]+\z/;
+    return if !defined $session_id     || $session_id !~ m/\A[\w-]+\z/;
     my $dir = $ENV{CLAUDE_PLUGIN_DATA} || File::Spec->catdir( File::Spec->tmpdir, 'perl-slop' );
     return File::Spec->catfile( $dir, "loads-$session_id.jsonl" );
 }
@@ -1490,22 +1604,23 @@ sub shell_quoted_token {
     $parse->{text} =~ m/$QUOTED_TOKEN_RX/gc;
     my $token = $1;
 
-    return pop @{ $parse->{frames} } if $token eq q{"};
-    return shell_open( $parse, $token ) if $token eq '$(' || $token eq '`';
+    return pop @{ $parse->{frames} }                     if $token eq q{"};
+    return shell_substitute( $parse, $token )            if $token eq '$(' || $token eq '`';
+    shell_parameter($parse)                              if $token eq '$';
     return shell_add( $parse, $1 eq "\n" ? q{} : $1, 1 ) if $token =~ m/\A\\(.)\z/s;
     return shell_add( $parse, $token, 1 );
 }
 
 =head2 shell_simple()
 
-A new simple command, with no words, writes or input.
+A new simple command, with no words, writes, input or expansions.
 
     my $simple = shell_simple();
 
 =cut
 
 sub shell_simple {
-    return { words => [], writes => [], input => [] };
+    return { words => [], writes => [], input => [], expansions => [] };
 }
 
 =head2 shell_frame(\%parse)
@@ -1547,9 +1662,9 @@ delimiter or the string that the last redirection takes.
 
 sub shell_end_word {
     my ($parse) = @_;
-    my $word = delete $parse->{word} // return;
-    my $op   = delete $parse->{redirect};
-    my $simple = $parse->{simple};
+    my $word    = delete $parse->{word} // return;
+    my $op      = delete $parse->{redirect};
+    my $simple  = $parse->{simple};
 
     if ( !defined $op ) {
         push @{ $simple->{words} }, $word;
@@ -1558,7 +1673,7 @@ sub shell_end_word {
         push @{ $simple->{writes} }, $word->{text};
     }
     elsif ( $op =~ m/\A<<-?\z/ && $word->{text} =~ $HEREDOC_END_RX ) {
-        push @{ $parse->{heredocs} }, [ $simple, $word->{text} ];
+        push @{ $parse->{heredocs} }, [ $simple, $word->{text}, $word->{bare} eq $word->{text} ];
     }
     elsif ( $op eq '<<<' ) {
         push @{ $simple->{input} }, $word->{text};
@@ -1568,7 +1683,8 @@ sub shell_end_word {
 
 =head2 shell_end_command(\%parse)
 
-Ends the command being read, and keeps it if it has a word or writes a file.
+Ends the command being read, and keeps it if it has a word, writes a file or
+expands something.
 
 =cut
 
@@ -1577,7 +1693,7 @@ sub shell_end_command {
     shell_end_word($parse);
     delete $parse->{redirect};
     my $simple = $parse->{simple};
-    push @{ $parse->{commands} }, $simple if @{ $simple->{words} } || @{ $simple->{writes} };
+    push @{ $parse->{commands} }, $simple if @{ $simple->{words} } || @{ $simple->{writes} } || @{ $simple->{expansions} };
     $parse->{simple} = shell_simple();
     return;
 }
@@ -1611,6 +1727,69 @@ sub shell_open {
     delete @{$parse}{qw{word redirect}};
     $parse->{simple} = shell_simple();
     return;
+}
+
+=head2 shell_substitute(\%parse, $kind)
+
+Records a command substitution of C<$kind>, a C<$(> or a backquote, or an
+arithmetic expansion C<$((>, on the command around it, and starts it.
+
+=cut
+
+sub shell_substitute {
+    my ( $parse, $kind ) = @_;
+    my $arithmetic = $kind eq '$(' && substr( $parse->{text}, pos( $parse->{text} ), 1 ) eq '(';
+    push @{ $parse->{simple}{expansions} }, expansion_name( $arithmetic ? '$((' : $kind );
+    return shell_open( $parse, $kind );
+}
+
+=head2 shell_parameter(\%parse)
+
+Records the expansion of a parameter on the command being read, when the C<$>
+just read starts one: a name, a digit, a special parameter such as C<$?>, or
+a C<${>.  A C<$> before anything else, as in C<grep 'a$'> or C<"$">, is a plain
+character.
+
+=cut
+
+sub shell_parameter {
+    my ($parse) = @_;
+    my $at = pos( $parse->{text} );
+    push @{ $parse->{simple}{expansions} }, expansion_name("\$$1") if substr( $parse->{text}, $at ) =~ $PARAMETER_RX;
+    return;
+}
+
+=head2 body_expansions($body)
+
+What the body of a heredoc expands, when its delimiter has no quote: each
+parameter, command substitution and arithmetic expansion that no backslash
+escapes, in order.
+
+    my @names = body_expansions("home is \$HOME\n");    # ('$HOME')
+
+=cut
+
+sub body_expansions {
+    my ($body) = @_;
+    my @names;
+    while ( $body =~ m/ \\. | (\$\(\(?|`) | \$($PARAMETER_TAIL_RX) /gsx ) {
+        push @names, expansion_name( $1 // "\$$2" ) if defined $1 || defined $2;
+    }
+    return @names;
+}
+
+=head2 expansion_name($token)
+
+How a refusal names an expansion that starts with C<$token>: C<$(...)>,
+C<$((...))>, a pair of backquotes or C<${...}>, or a parameter such as C<$HOME>
+as it is.
+
+=cut
+
+sub expansion_name {
+    my ($token) = @_;
+    my %name = ( '$(' => '$(...)', '$((' => '$((...))', '`' => '`...`', '${' => '${...}' );
+    return $name{$token} // $token;
 }
 
 =head2 shell_close(\%parse)
@@ -1648,18 +1827,20 @@ sub shell_close_bracket {
 
 Reads the body of each heredoc that the line just ended starts, in order, and
 gives it to the command that reads it.  One with no terminator runs to the
-end of the text.
+end of the text.  A body whose delimiter has no quote or escape expands as a
+double-quoted string does, so what it expands is the command's too.
 
 =cut
 
 sub shell_bodies {
     my ($parse) = @_;
     while ( my $heredoc = shift @{ $parse->{heredocs} } ) {
-        my ( $reader, $end ) = @$heredoc;
+        my ( $reader, $end, $expands ) = @$heredoc;
         my $body = q{};
         if    ( $parse->{text} =~ m/\G(.*?)^[ \t]*\Q$end\E[ \t]*(?:\n|\z)/gcms ) { $body = $1 }
-        elsif ( $parse->{text} =~ m/\G(.+)/gcs )                                   { $body = $1 }
-        push @{ $reader->{input} }, $body;
+        elsif ( $parse->{text} =~ m/\G(.+)/gcs )                                 { $body = $1 }
+        push @{ $reader->{input} },      $body;
+        push @{ $reader->{expansions} }, body_expansions($body) if $expands;
     }
     return;
 }
@@ -1737,7 +1918,7 @@ sub command_dir {
         my $after = words_after( $words, qr/\bgit\s+-C(?!\S)/ );
         $git //= $after->[0] if $after;
         $after = words_after( $words, qr/${COMMAND_START_RX}cd(?!\S)/ );
-        $cd = $after->[0] if $after && @$after;
+        $cd    = $after->[0] if $after && @$after;
     }
     my $named = $git // $cd // return $cwd;
 
