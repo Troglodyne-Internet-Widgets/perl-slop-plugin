@@ -144,8 +144,9 @@ my $value = $level->{$inner};
 - If its caller leads a process group, `setsid` forks.  Then it returns 0 at
   once, unless you give it `--wait`.  A run that died can then seem to
   succeed.
-- After a pipe, `$?` is the status of the last command.  Use `set -o pipefail`,
-  or `${PIPESTATUS[0]}`.
+- After a pipe, the exit status is the status of the last command.  Put
+  `set -o pipefail;` before the pipe.  The hook refuses `${PIPESTATUS[0]}`
+  and `$?` in a Bash call.
 
 ## 8. Then pin it with a test
 
