@@ -1430,7 +1430,7 @@ sub record_load {
     File::Path::make_path( File::Basename::dirname($file) );
     open( my $fh, '>>', $file ) or return;
     print {$fh} JSON::PP->new->canonical->encode( { skill => $skill, at => Time::HiRes::time() } ), "\n";
-    close($fh) or return;
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- record_load returns nothing whether the close fails or not
     return;
 }
 
