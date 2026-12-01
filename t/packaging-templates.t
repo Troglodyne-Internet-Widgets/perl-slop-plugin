@@ -536,12 +536,57 @@ subtest 'the preferred modules ban the builtin flock' => sub {
     my $was = Cwd::getcwd();
     chdir $dir or die "chdir $dir: $!";
     my $critic = Perl::Critic->new( -profile => "$TEMPLATES/perlcriticrc", '-single-policy' => 'PreferredModules' );
-    my @flock  = $critic->critique( \"package Probe;\nopen my \$fh, q{<}, q{/bogus} or die;\nflock \$fh, 2 or die;\n1;\n" );
+    my @flock  = $critic->critique( \"package Probe;\nmy \$fh = IO::File->new( q{/bogus}, q{<} ) or die;\nflock \$fh, 2 or die;\n1;\n" );
     my @mutex  = $critic->critique( \"package Probe;\nuse Mutex::Flock ();\nMutex::Flock->new( path => q{/bogus} )->synchronize( sub { 1 } );\n1;\n" );
     chdir $was or die "chdir $was: $!";
     is( scalar @flock, 1, 'code that calls the builtin flock is refused' ) or diag join q{}, @flock;
     like( "@flock", qr/Mutex::Flock/, 'and pointed at Mutex::Flock' );
     is( scalar @mutex, 0, 'and code that locks with Mutex::Flock is not' ) or diag join q{}, @mutex;
+};
+
+# The builtins open and opendir are banned for IO::File and IO::Dir, whose
+# results and lifetimes the two IO policies of the profiles judge.  Asked of
+# PreferredModules with the profile and the file as a distribution has them.
+subtest 'the preferred modules ban the builtins open and opendir' => sub {
+    require Cwd;
+    require File::Copy;
+    require Perl::Critic;
+    my $dir = tempdir( CLEANUP => 1 );
+    File::Copy::copy( "$TEMPLATES/preferred_modules.ini", "$dir/.preferred_modules.ini" ) or die "copy: $!";
+    my $was = Cwd::getcwd();
+    chdir $dir or die "chdir $dir: $!";
+    my $critic = Perl::Critic->new( -profile => "$TEMPLATES/perlcriticrc", '-single-policy' => 'PreferredModules' );
+    my %found;
+    $found{open}    = [ $critic->critique( \"package Probe;\nopen( my \$fh, q{<}, q{/bogus} ) or die;\n1;\n" ) ];
+    $found{opendir} = [ $critic->critique( \"package Probe;\nopendir( my \$dh, q{/bogus} ) or die;\n1;\n" ) ];
+    $found{io}      = [ $critic->critique( \"package Probe;\nmy \$fh = IO::File->new( q{/bogus}, q{<} ) or die;\nmy \$dh = IO::Dir->new(q{/bogus}) or die;\n\$fh->open( q{/bogus}, q{<} ) or die;\n1;\n" ) ];
+    chdir $was or die "chdir $was: $!";
+    my %instead = ( open => 'IO::File', opendir => 'IO::Dir' );
+    foreach my $builtin ( sort keys %instead ) {
+        my @found = @{ $found{$builtin} };
+        is( scalar @found, 1, "code that calls the builtin $builtin is refused" ) or diag join q{}, @found;
+        my $explanation = @found ? $found[0]->explanation : q{};
+        like( $explanation, qr/\A"?\QUse $instead{$builtin}\E\b/, "and told to use $instead{$builtin}" );
+    }
+    is( scalar @{ $found{io} }, 0, 'and code that opens with IO::File and IO::Dir is not' ) or diag join q{}, @{ $found{io} };
+};
+
+# The IO::* modules that the ban above sends code to return undef when they
+# fail, and keep a handle open as long as something holds it.  So both
+# profiles ask for those checks as RequireCheckedOpen and RequireBriefOpen ask
+# them of open, and dist.ini installs the policies.  PreferredModules reads a
+# [perl/...] section from 0.005.
+subtest 'each profile judges the IO::* handles that it asks for' => sub {
+    my %versions = (
+        'InputOutput::RequireCheckedIOOpen' => '0.001',
+        'InputOutput::RequireBriefIOOpen'   => '0.001',
+        'PreferredModules'                  => '0.005',
+    );
+    foreach my $policy ( sort keys %versions ) {
+        is( enables( $modern, $policy ), 1, "the modern profile names $policy" );
+        is( enables( $compat, $policy ), 1, "the compat profile names $policy" );
+        like( $dist, qr/authordep\s+Perl::Critic::Policy::\Q$policy\E\s+=\s+\Q$versions{$policy}\E$/m, "dist.ini asks for $policy $versions{$policy}" );
+    }
 };
 
 # ProhibitCallsWithAliasedTopic reports a call while $_ is the caller's element,

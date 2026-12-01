@@ -387,6 +387,10 @@ first line differs, when the hook judges it.
 
 `.preferred_modules.ini` is read by the `PreferredModules` policy and is where
 "use this rather than that" lives.
+A `[perl/<function>]` section in it bans a builtin.  The template bans `open`
+and `opendir`, so open a file with `IO::File` and a directory with `IO::Dir`.
+The `InputOutput::RequireCheckedIOOpen` and `InputOutput::RequireBriefIOOpen`
+policies then judge those handles, as the core policies judge `open`.
 `.pod_stopwords` is read by `Documentation::PodSpelling`, which runs aspell
 over your POD: it holds the vocabulary no dictionary has, the licence words
 from the COPYRIGHT section Pod::Weaver generates, and the names in that
