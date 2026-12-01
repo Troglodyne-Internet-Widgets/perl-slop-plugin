@@ -305,7 +305,7 @@ our $HEREDOC_END_RX = qr/\A[[:alpha:]_][\w.-]*\z/;
 # word.  Each is called with the state of the parse and the token.
 our %SHELL_ACTION = (
     "\\\n" => sub { },
-    q{'}   => sub { my ($parse) = @_; $parse->{text} =~ m/\G([^']*)'?/gc or return; shell_add( $parse, $1, 1 ) },
+    q{'}   => sub { my ($parse) = @_; $parse->{text} =~ m/\G([^']*)'?/gc; shell_add( $parse, $1, 1 ) },    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because it takes the empty string
     q{"}   => sub { my ($parse) = @_; shell_add( $parse, q{}, 1 ); push @{ $parse->{frames} }, { kind => q{"} } },
     '`'    => sub { my ($parse) = @_; shell_frame($parse) eq '`' ? shell_close($parse) : shell_substitute( $parse, '`' ) },
     '$'    => sub { my ($parse) = @_; shell_parameter($parse);   shell_add( $parse, '$', 0 ) },
@@ -1417,6 +1417,10 @@ the hook prints nothing.
 The hook runs just after the load, so the record is there for the next call.
 The transcript can take longer.  See C<session>.
 
+The record is best effort.  If it is not written, the transcript still shows
+the load later, and a gate refuses at most once more.  So a failure here is
+not checked.
+
 =cut
 
 sub record_load {
@@ -1430,7 +1434,7 @@ sub record_load {
     File::Path::make_path( File::Basename::dirname($file) );
     open( my $fh, '>>', $file ) or return;
     print {$fh} JSON::PP->new->canonical->encode( { skill => $skill, at => Time::HiRes::time() } ), "\n";
-    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- record_load returns nothing whether the close fails or not
+    close($fh);    ## no critic (InputOutput::RequireCheckedSyscalls) -- the record is best effort, see the POD
     return;
 }
 
@@ -1681,8 +1685,8 @@ of a word.
 
 sub shell_token {
     my ($parse) = @_;
-    $parse->{text} =~ m/$SHELL_TOKEN_RX/gc or return;
-    my $token = $1;
+    $parse->{text} =~ m/$SHELL_TOKEN_RX/gc;
+    my $token = $1;    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because its last branch takes any character
 
     if ( my $action = $SHELL_ACTION{$token} ) { return $action->( $parse, $token ) }
     return shell_add( $parse, substr( $token, 1 ), 1 ) if is_escape($token);
@@ -1705,8 +1709,8 @@ a newline, and is kept before anything else.
 
 sub shell_quoted_token {
     my ($parse) = @_;
-    $parse->{text} =~ m/$QUOTED_TOKEN_RX/gc or return;
-    my $token = $1;
+    $parse->{text} =~ m/$QUOTED_TOKEN_RX/gc;
+    my $token = $1;    ## no critic (ProhibitCaptureWithoutTest) -- the match cannot fail, because its last branch takes any character
 
     return pop @{ $parse->{frames} }          if $token eq q{"};
     return shell_substitute( $parse, $token ) if $token eq '$(' || $token eq '`';

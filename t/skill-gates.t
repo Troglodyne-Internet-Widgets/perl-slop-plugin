@@ -24,7 +24,6 @@ use File::Path     qw{make_path};
 use File::Basename qw{dirname};
 use JSON::PP       ();              ## no critic (PreferredModules) -- the hook it tests is core-only
 use POSIX          ();
-use Time::HiRes    ();
 use FindBin;
 
 # Where the hook records loads, fresh for this run.
@@ -54,7 +53,7 @@ sub stamp { my ($epoch) = @_; return POSIX::strftime( '%Y-%m-%dT%H:%M:%S.000Z', 
 sub transcript {
     my (@entries) = @_;
     my $dir       = tempdir( CLEANUP => 1 );
-    my $at        = int( Time::HiRes::time() ) + 10;
+    my $at        = time + 10;                 ## no critic (PreferredModules) -- a stamp of the transcript holds whole seconds
     open( my $fh, '>', "$dir/t.jsonl" ) or die $!;
     foreach my $entry (@entries) {
         print {$fh} $JSON->encode( { timestamp => stamp( $at++ ), %$entry } ), "\n";
@@ -68,7 +67,7 @@ sub transcript {
 sub repo {
     my (%files) = @_;
     my $root = tempdir( CLEANUP => 1 );
-    local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( int( Time::HiRes::time() ) - 3600 ) . ' +0000' ) x 2;
+    local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time - 3600 ) . ' +0000' ) x 2;    ## no critic (PreferredModules) -- git takes a date in whole seconds
     git( $root, 'init', '-q' );
     git( $root, qw{config user.email test@test.test} );
     git( $root, qw{config user.name Test} );
@@ -240,7 +239,7 @@ subtest 'a commit of Perl waits for the finishing skills, loaded since the last 
     is( run_bash( "git -C $root commit -m x", $tried ), undef, 'a git commit in the transcript that made no commit does not count, though it exited 0' );
 
     {
-        local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( int( Time::HiRes::time() ) + 3600 ) . ' +0000' ) x 2;
+        local @ENV{qw{GIT_AUTHOR_DATE GIT_COMMITTER_DATE}} = ( '@' . ( time + 3600 ) . ' +0000' ) x 2;    ## no critic (PreferredModules) -- git takes a date in whole seconds
         git( $root, 'add', '-A' );
         git( $root, qw{commit -q -m later} );
     }
