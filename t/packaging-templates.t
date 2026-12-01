@@ -544,31 +544,79 @@ subtest 'the preferred modules ban the builtin flock' => sub {
     is( scalar @mutex, 0, 'and code that locks with Mutex::Flock is not' ) or diag join q{}, @mutex;
 };
 
-# The builtins open and opendir are banned for IO::File and IO::Dir, whose
-# results and lifetimes the two IO policies of the profiles judge.  Asked of
-# PreferredModules with the profile and the file as a distribution has them.
-subtest 'the preferred modules ban the builtins open and opendir' => sub {
+# Each builtin that has a method in IO::Handle, IO::Seekable, IO::File, IO::Dir,
+# IO::Socket or IO::Pipe is banned for that method, and its explanation names
+# the class and the method.  print, printf and say are not: they write to
+# STDOUT in most calls, where there is no handle to hold, and the policies on
+# print already govern them.  Asked of PreferredModules with the profile and
+# the file as a distribution has them.
+subtest 'the preferred modules ban the builtins that IO::* methods replace' => sub {
     require Cwd;
     require File::Copy;
     require Perl::Critic;
+    my %instead = (
+        open        => [ 'IO::File',     'new' ],
+        sysopen     => [ 'IO::File',     'new' ],
+        opendir     => [ 'IO::Dir',      'new' ],
+        readdir     => [ 'IO::Dir',      'read' ],
+        closedir    => [ 'IO::Dir',      'close' ],
+        rewinddir   => [ 'IO::Dir',      'rewind' ],
+        seekdir     => [ 'IO::Dir',      'seek' ],
+        telldir     => [ 'IO::Dir',      'tell' ],
+        close       => [ 'IO::Handle',   'close' ],
+        binmode     => [ 'IO::Handle',   'binmode' ],
+        fileno      => [ 'IO::Handle',   'fileno' ],
+        eof         => [ 'IO::Handle',   'eof' ],
+        getc        => [ 'IO::Handle',   'getc' ],
+        readline    => [ 'IO::Handle',   'getline' ],
+        read        => [ 'IO::Handle',   'read' ],
+        sysread     => [ 'IO::Handle',   'sysread' ],
+        syswrite    => [ 'IO::Handle',   'syswrite' ],
+        truncate    => [ 'IO::Handle',   'truncate' ],
+        fcntl       => [ 'IO::Handle',   'fcntl' ],
+        ioctl       => [ 'IO::Handle',   'ioctl' ],
+        select      => [ 'IO::Handle',   'autoflush' ],
+        seek        => [ 'IO::Seekable', 'seek' ],
+        sysseek     => [ 'IO::Seekable', 'sysseek' ],
+        tell        => [ 'IO::Seekable', 'tell' ],
+        pipe        => [ 'IO::Pipe',     'reader' ],
+        socket      => [ 'IO::Socket',   'new' ],
+        socketpair  => [ 'IO::Socket',   'socketpair' ],
+        accept      => [ 'IO::Socket',   'accept' ],
+        bind        => [ 'IO::Socket',   'bind' ],
+        connect     => [ 'IO::Socket',   'connect' ],
+        listen      => [ 'IO::Socket',   'listen' ],
+        shutdown    => [ 'IO::Socket',   'shutdown' ],
+        send        => [ 'IO::Socket',   'send' ],
+        recv        => [ 'IO::Socket',   'recv' ],
+        setsockopt  => [ 'IO::Socket',   'setsockopt' ],
+        getsockopt  => [ 'IO::Socket',   'getsockopt' ],
+        getsockname => [ 'IO::Socket',   'sockname' ],
+        getpeername => [ 'IO::Socket',   'peername' ],
+    );
     my $dir = tempdir( CLEANUP => 1 );
     File::Copy::copy( "$TEMPLATES/preferred_modules.ini", "$dir/.preferred_modules.ini" ) or die "copy: $!";
     my $was = Cwd::getcwd();
     chdir $dir or die "chdir $dir: $!";
     my $critic = Perl::Critic->new( -profile => "$TEMPLATES/perlcriticrc", '-single-policy' => 'PreferredModules' );
     my %found;
-    $found{open}    = [ $critic->critique( \"package Probe;\nopen( my \$fh, q{<}, q{/bogus} ) or die;\n1;\n" ) ];
-    $found{opendir} = [ $critic->critique( \"package Probe;\nopendir( my \$dh, q{/bogus} ) or die;\n1;\n" ) ];
-    $found{io}      = [ $critic->critique( \"package Probe;\nmy \$fh = IO::File->new( q{/bogus}, q{<} ) or die;\nmy \$dh = IO::Dir->new(q{/bogus}) or die;\n\$fh->open( q{/bogus}, q{<} ) or die;\n1;\n" ) ];
-    chdir $was or die "chdir $was: $!";
-    my %instead = ( open => 'IO::File', opendir => 'IO::Dir' );
     foreach my $builtin ( sort keys %instead ) {
+        $found{$builtin} = [ $critic->critique( \"package Probe;\nmy \@got = $builtin( \$handle, 1 );\n1;\n" ) ];
+    }
+    $found{io}    = [ $critic->critique( \"package Probe;\nmy \$fh = IO::File->new( q{/bogus}, q{<} ) or die;\nmy \$dh = IO::Dir->new(q{/bogus}) or die;\n\$fh->binmode(q{:raw});\nmy \@names = \$dh->read;\n\$fh->close;\n1;\n" ) ];
+    $found{print} = [ $critic->critique( \"package Probe;\nprint qq{a\\n};\nprintf qq{%s\\n}, 1;\nsay q{b};\n1;\n" ) ];
+    chdir $was or die "chdir $was: $!";
+
+    foreach my $builtin ( sort keys %instead ) {
+        my ( $class, $method ) = @{ $instead{$builtin} };
         my @found = @{ $found{$builtin} };
         is( scalar @found, 1, "code that calls the builtin $builtin is refused" ) or diag join q{}, @found;
         my $explanation = @found ? $found[0]->explanation : q{};
-        like( $explanation, qr/\A"?\QUse $instead{$builtin}\E\b/, "and told to use $instead{$builtin}" );
+        like( $explanation, qr/\A"?\QUse $class\E\b/, "and told to use $class" );
+        like( $explanation, qr/->\Q$method\E\b/,         "and its method $method" );
     }
-    is( scalar @{ $found{io} }, 0, 'and code that opens with IO::File and IO::Dir is not' ) or diag join q{}, @{ $found{io} };
+    is( scalar @{ $found{io} },    0, 'code that uses the methods instead is not refused' ) or diag join q{}, @{ $found{io} };
+    is( scalar @{ $found{print} }, 0, 'nor print, printf and say to the default handle' )   or diag join q{}, @{ $found{print} };
 };
 
 # The IO::* modules that the ban above sends code to return undef when they

@@ -387,8 +387,11 @@ first line differs, when the hook judges it.
 
 `.preferred_modules.ini` is read by the `PreferredModules` policy and is where
 "use this rather than that" lives.
-A `[perl/<function>]` section in it bans a builtin.  The template bans `open`
-and `opendir`, so open a file with `IO::File` and a directory with `IO::Dir`.
+A `[perl/<function>]` section in it bans a builtin.  The template bans each
+builtin that a method of the core IO::* modules replaces, such as `open`,
+`close`, `binmode` and `readdir`.  So open a file with `IO::File` and a
+directory with `IO::Dir`, and call the methods of the handle.  `print`, `printf`
+and `say` are not banned.
 The `InputOutput::RequireCheckedIOOpen` and `InputOutput::RequireBriefIOOpen`
 policies then judge those handles, as the core policies judge `open`.
 `.pod_stopwords` is read by `Documentation::PodSpelling`, which runs aspell
