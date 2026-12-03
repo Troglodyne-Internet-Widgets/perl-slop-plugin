@@ -56,6 +56,7 @@ stopping work.  C<PERL_SLOP_GATES=0> in the environment turns it off.
 # and copy for a copy of any tree.
 # pr is for any pull request.
 # debug is for a run of the perl debugger.
+# history is for a command that shapes the history of a git branch.
 # The plugin that this hook belongs to, whose skills are loaded when it runs.
 our $PLUGIN = 'perl-slop';
 
@@ -66,7 +67,8 @@ our %BASE = (
     signal => ['perl-slop:killing-processes'],
     copy   => ['perl-slop:copying-files'],
     pr     => ['perl-slop:pull-requests'],
-    debug  => ['perl-slop:debugging-perl'],
+    debug   => ['perl-slop:debugging-perl'],
+    history => ['perl-slop:keeping-history-linear'],
 );
 
 our $CONFIG_NAME = '.perl-slop.json';
@@ -200,6 +202,22 @@ our $COPY_RX              = qr{
       | $CP_TREE_RX
       | $SCP_TREE_RX
       | $TAR_EXTRACT_RX
+    )
+};
+
+# A Bash command that shapes the history of a branch: one that joins, moves or
+# undoes commits, a push that replaces what the remote has, and the opening and
+# merging of a pull request.  The switches of git, such as -C dir, can come
+# before its command.  A force push is -f in a cluster, --force and its two
+# safer forms, or a refspec that starts with +.
+our $GIT_PROGRAM_RX  = qr{ git (?: \s+-[Cc]\s+\S+ | \s+--[\w-]+(?:=\S+)? )* \s+ };
+our $FORCE_PUSH_RX   = qr{ push\s+ $WORDS_BEFORE_FLAG_RX (?: -[[:alpha:]]*f(?![\w-]) | --force(?:-with-lease|-if-includes)?(?![\w-]) | \+\S ) };
+our $HISTORY_GIT_RX  = qr{ (?:rebase|merge|pull|cherry-pick|revert)(?![\w-]) | $FORCE_PUSH_RX };
+our $HISTORY_RX      = qr{
+    $COMMAND_START_RX
+    $SUDO_RX?
+    (?: $GIT_PROGRAM_RX $HISTORY_GIT_RX
+      | gh\s+pr\s+(?:create|merge)(?![\w-])
     )
 };
 
@@ -429,6 +447,10 @@ sub bash_gate {
     }
     if ( is_debugger($command) ) {
         my $out = debug_gate($input);
+        return $out if $out;
+    }
+    if ( is_history($command) ) {
+        my $out = history_gate($input);
         return $out if $out;
     }
     if ( defined pr_create_args($command) ) {
@@ -800,6 +822,40 @@ C<$DB::single>, until C<perl-slop:debugging-perl> is loaded.
 sub debug_gate {
     my ($input) = @_;
     return load_gate( $input, $BASE{debug}, 'a run of the perl debugger, or a breakpoint in the code', 'try it again' );
+}
+
+=head2 history_gate(\%input)
+
+Refuses a command that shapes the history of a git branch, or that opens or
+merges a pull request, until C<perl-slop:keeping-history-linear> is loaded.
+
+Returns the refusal as a HashRef, or undef when the skill is loaded.
+
+    my $output = history_gate(\%input);
+
+=cut
+
+sub history_gate {
+    my ($input) = @_;
+    return load_gate( $input, $BASE{history}, 'a command that shapes the history of a branch, or opens or merges a pull request', 'run it again' );
+}
+
+=head2 is_history($command)
+
+Whether a Bash command runs C<git rebase>, C<git merge>, C<git pull>,
+C<git cherry-pick>, C<git revert> or a force push, or C<gh pr create> or
+C<gh pr merge>, at its start, after a separator, after C<sudo>, or in a command
+substitution.  Text in quotes or in the body of a heredoc does not count.
+
+Returns 1 when it does, and an empty string otherwise.
+
+    my $bool = is_history($command);
+
+=cut
+
+sub is_history {
+    my ($command) = @_;
+    return bare_command($command) =~ $HISTORY_RX ? 1 : q{};
 }
 
 =head2 is_debugger($command)

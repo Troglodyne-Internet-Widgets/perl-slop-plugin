@@ -135,6 +135,7 @@ sub run_bash {
 my @PROSE     = map { "perl-slop:$_" } qw{information-security situational-awareness};
 my @READING   = ( q{perl-slop:reading-perl}, @PROSE );
 my $PULL      = 'perl-slop:pull-requests';
+my $HISTORY   = q{perl-slop:keeping-history-linear};
 my @FINISHING = ( ( map { "perl-slop:$_" } qw{data-perl testing-perl reviewing-perl} ), @PROSE );
 
 # The Skill calls that every gate for prose needs.
@@ -316,8 +317,8 @@ subtest 'what a commit is judged by' => sub {
 };
 
 subtest 'a post to an issue or a pull request waits for information-security' => sub {
-    my $none   = transcript( skill( 's1', $PULL ) );
-    my $loaded = transcript( skill( 's1', $PULL ), prose() );
+    my $none   = transcript( skill( 's1', $PULL ), skill( 'h1', $HISTORY ) );
+    my $loaded = transcript( skill( 's1', $PULL ), skill( 'h1', $HISTORY ), prose() );
 
     foreach my $command ( 'gh pr create --title x --body y -a @me', 'gh issue comment 12 --body y', 'cd /x && gh pr review 3 --comment -b y', 'gh api repos/o/r/issues/1/comments -f body=y', 'glab mr note 4 -m y' ) {
         like( run_bash( $command, $none ), qr/information-security/, "refused: $command" );
@@ -338,8 +339,8 @@ subtest 'a post to an issue or a pull request waits for information-security' =>
 };
 
 subtest 'a pull request waits for pull-requests' => sub {
-    my $prose = transcript( prose() );
-    my $both  = transcript( prose(), skill( 's2', $PULL ) );
+    my $prose = transcript( prose(), skill( 'h1', $HISTORY ) );
+    my $both  = transcript( prose(), skill( 's2', $PULL ), skill( 'h1', $HISTORY ) );
 
     foreach my $command ( 'gh pr create --title x -a @me', 'gh pr create -R o/r --title x -a @me', 'gh pr create --head me:fix --title x -a @me', "cd /x && gh pr create --body \"\$(cat <<'EOF'\nCloses #1\nEOF\n)\" -a \@me" ) {
         like( run_bash( $command, $prose ), qr/pull-requests/, "refused: $command" );
@@ -350,7 +351,7 @@ subtest 'a pull request waits for pull-requests' => sub {
 };
 
 subtest 'a pull request is assigned to the account that opens it' => sub {
-    my $ready = transcript( prose(), skill( 's2', $PULL ) );
+    my $ready = transcript( prose(), skill( 's2', $PULL ), skill( 'h1', $HISTORY ) );
 
     foreach my $command ( 'gh pr create --title x', 'gh pr create --title "x -a y"', 'gh pr create --title x && echo --assignee @me', "gh pr create --body \"\$(cat <<'EOF'\n-a \@me\nEOF\n)\"" ) {
         like( run_bash( $command, $ready ), qr/--assignee[ ]\@me/, "refused: $command" );
@@ -363,7 +364,7 @@ subtest 'a pull request is assigned to the account that opens it' => sub {
 };
 
 subtest 'a pull request is assigned to the account that PERL_SLOP_ASSIGNEE names' => sub {
-    my $ready = transcript( prose(), skill( 's2', $PULL ) );
+    my $ready = transcript( prose(), skill( 's2', $PULL ), skill( 'h1', $HISTORY ) );
     local $ENV{PERL_SLOP_ASSIGNEE} = 'reviewer';
 
     foreach my $command ( 'gh pr create --title x', 'gh pr create -a @me', 'gh pr create --assignee someone-else', 'gh pr create --title "reviewer"', 'gh pr create --title "x -a reviewer"' ) {
@@ -389,6 +390,36 @@ subtest 'a command that signals a process waits for killing-processes' => sub {
     is( run_bash( q{grep -n "a|kill" x.txt},     $none ), undef, 'and kill after a | inside quotes' );
     like( run_bash( "echo ')' && kill 1",                        $none ),                 qr/killing-processes/, 'but not a kill after a quoted bracket' );
     like( run_bash( 'gh pr create --title x --body y && kill 1', transcript( prose() ) ), qr/killing-processes/, 'a post that also kills waits for both' );
+};
+
+subtest 'a command that shapes the history of a branch waits for keeping-history-linear' => sub {
+    my $none   = transcript();
+    my $loaded = transcript( skill( 's1', $HISTORY ), prose() );
+
+    foreach my $command (
+        'git rebase origin/master',
+        'git rebase -i origin/master',
+        'git merge bogus-branch',
+        'git pull',
+        'git cherry-pick 1a2b3c4',
+        'git revert 1a2b3c4',
+        'git push --force-with-lease=bogus:1a2b3c4 origin bogus',
+        'git push --force origin bogus',
+        'git push -uf origin bogus',
+        'git push origin +bogus',
+        'git -C /bogus rebase origin/master',
+        'git -c core.editor=true rebase --continue',
+        'cd /bogus && git pull --rebase',
+        "echo hi\ngit merge bogus",
+        'gh pr merge 12 --rebase',
+    ) {
+        like( run_bash( $command, $none ), qr/keeping-history-linear/, "refused: $command" );
+        allowed_but_expansions( $command, $loaded, "allowed once it is loaded: $command" );
+    }
+    foreach my $command ( 'git push origin bogus', 'git push -u origin bogus', 'git fetch origin', 'git log --merges', 'git merge-base HEAD origin/master', 'git rebase-bogus', 'git commit-tree HEAD^{tree}', q{git log --grep='git rebase'}, "cat <<EOF\ngit rebase x\nEOF\n", 'gh pr view 12' ) {
+        is( run_bash( $command, $none ), undef, "allowed: $command" );
+    }
+    like( run_bash( 'gh pr create --title x --body y --assignee @me', transcript( prose(), skill( 's1', 'perl-slop:pull-requests' ) ) ), qr/keeping-history-linear/, 'a pull request waits for it too' );
 };
 
 subtest 'a command that copies a tree waits for copying-files' => sub {
@@ -714,7 +745,7 @@ SH
     git( $root, 'add', '-A' );
     git( $root, qw{commit -q -m config} );
 
-    my $ready = transcript( prose(), skill( 's2', $PULL ) );
+    my $ready = transcript( prose(), skill( 's2', $PULL ), skill( 'h1', $HISTORY ) );
     my $post  = sub { my ($command) = @_; return run_bash( $command, $ready, cwd => $root ) };
 
     like( $post->('gh issue comment 1 --body "it was bogushost"'), qr/line[ ]6:[ ]a[ ]name[ ]of[ ]the[ ]fleet/, 'a body that names the fleet is refused, with what the check said' );
