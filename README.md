@@ -95,6 +95,13 @@ apply to every project, Perl or not.
   `perl-slop:debugging-perl`.  `perl -d:NYTProf` loads a profiler, so it does
   not count.  The same gate covers an edit that adds `$DB::single`.  A run of
   the debugger with no terminal has pitfalls, and the skill lists them.
+- Before a Bash command that runs `git rebase`, `git merge`, `git pull`,
+  `git cherry-pick`, `git revert` or a force push, or `gh pr create` or
+  `gh pr merge`, `perl-slop:keeping-history-linear`, for a repository in any
+  language.  This covers those commands after `git -C dir` or `sudo`.  A
+  merge commit makes a revert hard, and each level of merges makes it harder.
+  So the skill asks for a genuine rebase when the user asks for one, and for a
+  rebase onto the base of a branch before its pull request opens.
 - On every prompt until they are loaded, a reminder of the prose skills,
   because a reply to the user is prose too.
   When a prompt is about speed in a Perl project, a reminder of
