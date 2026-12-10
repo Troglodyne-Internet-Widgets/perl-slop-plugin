@@ -1,7 +1,8 @@
 package Scratch::Sweep;
+use 5.014;
 
 use strict;
-use warnings;
+use warnings FATAL => q{all};
 
 our $VERSION = '0.001';
 
