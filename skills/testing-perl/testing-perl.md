@@ -109,6 +109,15 @@ the boundary is closed or open.
 When testing a function's *outputs*, be very sure about the domain of acceptable output, and that acceptable input results in good output,
 while invalid input results in an error rather than acceptable-looking but invalid output.
 
+Compare a list as a bag, unless the contract of the SUT promises its order.
+Use `cmp_bag` of Test::Deep, `bag()` inside `cmp_deeply`, or `bag` of Test2::Tools::Compare.
+A list can come out in one order by accident: the keys of a hash, the rows of a query with no `ORDER BY`, or the lines of a YAML mapping.
+Do not pin that order with `is_deeply`, because such a test freezes an accident.
+It fails on a change that breaks nothing, and the next person then bends the code to keep the old order.
+A promise of order is a phrase in the POD, such as "in the order of the file" or "in the order that they run".
+If the POD makes one, test the order, and name it in the assertion message.
+If you cannot tell whether the POD promises an order, the POD is missing a sentence.  Add it first.
+
 When a change removes code, do not assert that its behavior is gone.
 A removed `print`, `warn` or branch is removed code, even when a reviewer phrased the request as a behavior ("a dry run should be silent").
 An assertion that something does not happen tests one item of an endless list, and covers no line.
