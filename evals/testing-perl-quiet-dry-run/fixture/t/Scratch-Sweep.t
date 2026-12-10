@@ -5,7 +5,7 @@ use warnings FATAL => 'all';
 
 =head1 NAME
 
-t/Scratch-Sweep.t - removing a file, and saying that you would
+t/Scratch-Sweep.t - the tests of Scratch::Sweep
 
 =cut
 
