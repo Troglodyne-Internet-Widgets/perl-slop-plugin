@@ -33,6 +33,8 @@ The judge answers in one word, with no reasoning, and some votes go the other wa
 
 `scripts/ask-judge` passes more often than the real judge. So a grader that fails even once there fails in the eval. But 10 of 10 there does not prove a grader: the real judge once failed a file that the script passed 10 of 10. So always finish with step 4. When a skill fails, the test keeps the result of its evals and prints its path. The `evidence` of each grader in it is the file that its judge saw. With `--why`, the judge gives its reason, and that steadies its votes. So read the reasons from such a run, but do not count its votes.
 
+The output of the test can fail to show why a case failed. If it does, add a check that shows that cause to `t/release-evals.t` or to `scripts/`, in the same change as the fix. Then add a step for it to the list above. The next failure of that kind then takes minutes, not a series of paid runs.
+
 ## Releasing
 
 A release changes two repositories: this one and the marketplace, `Troglodyne-Internet-Widgets/claude-plugins-marketplace`. The marketplace pins the plugin version, so a tag here does not reach installs by itself.
