@@ -31,7 +31,7 @@ The judge answers in one word, with no reasoning, and some votes go the other wa
 - Put each rule as a condition first: "If any assertion inspects what X prints, give FAIL."
 - Do not write PASS as "the file only does X". The judge then fails the file for each line that is not X, such as a `use_ok`.
 
-`scripts/ask-judge` passes more often than the real judge. So a grader that fails even once there fails in the eval. With `--why`, the judge gives its reason, and that steadies its votes. So read the reasons from such a run, but do not count its votes.
+`scripts/ask-judge` passes more often than the real judge. So a grader that fails even once there fails in the eval. But 10 of 10 there does not prove a grader: the real judge once failed a file that the script passed 10 of 10. So always finish with step 4. When a skill fails, the test keeps the result of its evals and prints its path. The `evidence` of each grader in it is the file that its judge saw. With `--why`, the judge gives its reason, and that steadies its votes. So read the reasons from such a run, but do not count its votes.
 
 ## Releasing
 
