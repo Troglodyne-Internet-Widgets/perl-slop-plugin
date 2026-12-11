@@ -33,9 +33,8 @@ sub limit_names {
 
 =head2 steps( $user )
 
-Returns the commands that make the account of C<$user>, as a list of strings, in
-the order that they must run: the user, then the directory of its pool, then
-the owner of that directory.
+Returns the commands that make the account of C<$user>, as a list of strings:
+the user, the directory of its pool, and the owner of that directory.
 
 =cut
 

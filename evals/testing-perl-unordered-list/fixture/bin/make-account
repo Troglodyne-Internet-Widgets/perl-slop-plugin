@@ -1,0 +1,28 @@
+#!/usr/bin/env perl
+use 5.014;
+use strict;
+use warnings FATAL => q{all};
+
+=head1 NAME
+
+make-account - print the script that makes the account of a user
+
+=head1 SYNOPSIS
+
+    make-account USER [LIMIT=VALUE ...] | sh
+
+=cut
+
+use FindBin::libs;
+use Scratch::Account();
+
+my ( $user, @pairs ) = @ARGV;
+die "Usage: make-account USER [LIMIT=VALUE ...]\n" unless defined $user;
+
+my %known = map { $_ => 1 } Scratch::Account::limit_names();
+foreach my $pair (@pairs) {
+    my ($name) = split m/=/xsaa, $pair, 2;
+    die "$name is not a limit of an account\n" unless $known{$name};
+}
+
+say {*STDOUT} join "\n", Scratch::Account::steps($user) or die "STDOUT: $!\n";

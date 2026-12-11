@@ -1,5 +1,5 @@
 ---
-description: "A test of two lists.  One comes out sorted with no promise of order, and is compared as a bag.  The POD promises the order of the other, and the test checks that order."
+description: "A test of two lists, and neither POD mentions order.  The caller of one only looks its items up, so the test compares it as a bag.  The caller of the other prints its items as a script for sh, so the test checks that order."
 tags: [testing-perl]
 max_turns: 60
 timeout_seconds: 900
