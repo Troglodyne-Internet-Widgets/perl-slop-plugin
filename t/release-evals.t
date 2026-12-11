@@ -140,6 +140,9 @@ Use both to try a fix of one case for less than the whole suite costs.
 When an LLM grader fails, the test prints its votes.  It also says whether
 the judge saw the fixture unchanged.  In that case the run played no part,
 and F<scripts/ask-judge> can try the grader on that file with no run at all.
+When a skill fails, the test keeps the result of its evals beside the runs,
+and names it.  The C<evidence> of each grader there is the file that its
+judge saw.
 
 Core-only, as F<t/packaging-templates.t> is.
 
@@ -538,8 +541,15 @@ foreach my $skill (@changed) {
             }
         };
     }
-    is( $status, 0, "$skill: claude plugin eval passed, and no run was cut short" )
-      or diag( $result->{partial} ? "partial: $result->{partialReason}" : 'see the cases above' );
+    is( $status, 0, "$skill: claude plugin eval passed, and no run was cut short" ) or do {
+        diag( $result->{partial} ? "partial: $result->{partialReason}" : 'see the cases above' );
+
+        # The result is the only record of the file that each judge saw, in
+        # the evidence of its grader.
+        my ( undef, $kept ) = File::Temp::tempfile( "result-$skill-XXXXXX", DIR => $RUN_TMP, SUFFIX => '.json' );
+        File::Copy::copy( $json, $kept ) or die "$kept: $!\n";
+        diag("The result is kept at $kept");
+    };
 
     # Each run's directory is two above its trace.  A kept one is read-only,
     # with the home of the run sealed, so it is opened before it is read, and
