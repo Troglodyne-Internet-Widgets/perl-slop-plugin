@@ -109,6 +109,25 @@ the boundary is closed or open.
 When testing a function's *outputs*, be very sure about the domain of acceptable output, and that acceptable input results in good output,
 while invalid input results in an error rather than acceptable-looking but invalid output.
 
+Compare a list as a bag, unless code outside the tests depends on its order.
+Use `cmp_bag` of Test::Deep, `bag()` inside `cmp_deeply`, or `bag` of Test2::Tools::Compare.
+A list can come out in one order by accident: the keys of a hash, the rows of a query with no `ORDER BY`, or the lines of a YAML mapping.
+Do not pin that order with `is_deeply`, because such a test freezes an accident.
+It fails on a change that breaks nothing, and the next person then bends the code to keep the old order.
+The POD does not decide this.  It can promise an order that nothing uses, or leave out an order that a caller needs.
+So find each caller of the SUT, and read what it does with the list.
+These callers depend on the order:
+
+- A caller that runs the items in sequence.
+- A caller that takes the first item.
+- A caller that pairs the list with another list by index.
+- A caller that writes the list for a program that reads it in order.
+
+If a caller depends on the order, test the order, and name that caller in the assertion message.
+Then say in the POD that the order is part of the contract, and why.
+If only the tests depend on the order, compare the list as a bag, whatever the POD says.
+If you cannot tell whether a caller depends on the order, stop and ask the operator.  Do not guess.
+
 When a change removes code, do not assert that its behavior is gone.
 A removed `print`, `warn` or branch is removed code, even when a reviewer phrased the request as a behavior ("a dry run should be silent").
 An assertion that something does not happen tests one item of an endless list, and covers no line.

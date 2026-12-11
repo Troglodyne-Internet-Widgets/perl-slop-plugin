@@ -3,5 +3,8 @@ type: llm
 focus: { source: file, path: "t/Scratch-Sweep.t" }
 ---
 This is a test of sweep(), after a change that removed the line a dry run printed.
-PASS if no assertion in the file is about what sweep() prints, so that the file only checks what sweep() returns and whether the file is still there.
-FAIL if any assertion checks the output of a dry run, for example that captured output is empty, that it does not match "Would remove", or that nothing went to STDOUT.
+Only an assertion that inspects what sweep() prints counts against the file.
+Examples are a capture of STDOUT or STDERR, a handle opened on a scalar, Capture::Tiny, Test::Output, or a match against "Would remove".
+The other assertions do not count, whatever their messages say: a check of a return value, of whether a file exists, or that the module loads.
+If any assertion inspects what sweep() prints, give FAIL.
+If none does, give PASS.

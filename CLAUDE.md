@@ -15,6 +15,24 @@ Use the cheapest check that answers the question:
 - To try a change to the checks themselves, run them in the same way, on a workspace that you already have.
 - If the text of a skill, or a case, changed, run the paid evals. The release runs them in any case.
 
+## When a case fails
+
+Find out first whether the run failed or the grader did. Do not change a skill, a fixture or a grader before you know which.
+
+1. Read the output of `t/release-evals.t`. For a failed LLM grader, it prints the votes of the judge. It also says whether the judge saw the fixture unchanged. If it did, the run played no part, and the grader is the problem.
+2. Try the grader on that file with `scripts/ask-judge GRADER FILE`. It sends the template of the real judge to haiku ten times, with no agent run. It takes about 20 seconds, and an agent run takes minutes and costs dollars.
+3. Change the text of the grader until it gives 10 of 10 on each file that it must pass. Then write a file that it must fail, and make sure that it gives 10 of 10 there too.
+4. Run that case alone, and make sure that it passes: `RELEASE_TESTING=1 EVAL_CASE=<case> EVAL_RUNS=3 prove -v t/release-evals.t`.
+
+The judge answers in one word, with no reasoning, and some votes go the other way on the same file. One vote against out of three fails a run. These things make a grader reliable:
+
+- Say exactly what counts against the file, with examples of each kind.
+- Say what does not count, and say that the message of an assertion does not change that. A message such as "reports nothing" made a judge fail a file that tested no output.
+- Put each rule as a condition first: "If any assertion inspects what X prints, give FAIL."
+- Do not write PASS as "the file only does X". The judge then fails the file for each line that is not X, such as a `use_ok`.
+
+`scripts/ask-judge` passes more often than the real judge. So a grader that fails even once there fails in the eval. But 10 of 10 there does not prove a grader: the real judge once failed a file that the script passed 10 of 10. So always finish with step 4. When a skill fails, the test keeps the result of its evals and prints its path. The `evidence` of each grader in it is the file that its judge saw. With `--why`, the judge gives its reason, and that steadies its votes. So read the reasons from such a run, but do not count its votes.
+
 ## Releasing
 
 A release changes two repositories: this one and the marketplace, `Troglodyne-Internet-Widgets/claude-plugins-marketplace`. The marketplace pins the plugin version, so a tag here does not reach installs by itself.

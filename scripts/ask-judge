@@ -1,0 +1,71 @@
+#!/bin/bash
+# Ask the LLM judge of `claude plugin eval` about one file, as a grader of type
+# llm asks it, but without an agent run.  A run of a case costs minutes and
+# dollars; this costs seconds and fractions of a cent, so try a grader here
+# first, and confirm it with a run of the case afterwards.
+#
+#   scripts/ask-judge [--times N] [--why] [--model M] GRADER FILE
+#
+# GRADER is the .md of the grader.  FILE is the file that its focus names, for
+# example the fixture of the case, or the copy that a failed run left.  It
+# prints one vote a line, then a tally.  With --why, the judge also gives its
+# reason; that steadies the votes, so do not count the votes of such a run.
+#
+# The template is the one that claude plugin eval sends its judge: an
+# instruction, the criterion, the file, and "Respond with exactly one word".
+# The eval sends it with no system prompt, so --system-prompt replaces the one
+# of claude -p.  Still, this judge passes more often than the real one, so a
+# grader that ever fails here fails in the eval.  Ask for 10 of 10.
+set -euo pipefail
+
+times=10
+why=0
+model=haiku
+while (($#)); do
+    case "$1" in
+        --times) times="$2"; shift 2 ;;
+        --why) why=1; shift ;;
+        --model) model="$2"; shift 2 ;;
+        --) shift; break ;;
+        -*) echo "Unknown option $1" >&2; exit 2 ;;
+        *) break ;;
+    esac
+done
+if (($# != 2)); then
+    echo 'Usage: scripts/ask-judge [--times N] [--why] [--model M] GRADER FILE' >&2
+    exit 2
+fi
+grader="$1"
+file="$2"
+
+# The criterion is the body of the grader, after its front matter.
+criterion="$(awk 'fences >= 2 { print } /^---$/ { fences++ }' "$grader")"
+if [[ -z "$criterion" ]]; then
+    echo "$grader has no criterion after its front matter" >&2
+    exit 2
+fi
+
+if ((why)); then
+    ask='Respond with PASS or FAIL on the first line, and your reason on the second.'
+    lines=2
+else
+    ask='Respond with exactly one word: PASS or FAIL.'
+    lines=1
+fi
+
+pass=0
+fail=0
+for ((i = 1; i <= times; i++)); do
+    answer="$(
+        printf 'You are grading the output of a coding agent against a criterion.\n\nCriterion:\n%s\n\nAgent output (%s):\n%s\n\n%s' \
+            "$criterion" "$file" "$(cat "$file")" "$ask" |
+            claude -p --model "$model" --tools '' --system-prompt 'You are a grader.' 2>&1 | head -n "$lines"
+    )"
+    echo "$answer" | tr '\n' ' '
+    echo
+    case "$answer" in
+        PASS*) pass=$((pass + 1)) ;;
+        *) fail=$((fail + 1)) ;;
+    esac
+done
+echo "PASS $pass of $times, FAIL $fail"
