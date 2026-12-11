@@ -80,6 +80,7 @@ DKIM
 DMARC
 DN
 DNS
+dotfile
 dotfiles
 dryrun
 DSN

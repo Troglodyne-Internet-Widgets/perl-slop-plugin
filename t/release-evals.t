@@ -4,7 +4,7 @@ use strict;
 use warnings FATAL => 'all';
 use re '/aasx';
 
-=for stopwords eval evals namespaces AppArmor postfix perl
+=for stopwords eval evals namespaces AppArmor postfix perl LLM
 
 =head1 NAME
 
@@ -131,6 +131,16 @@ C<CHECK_WORKSPACE=path/to/workspace prove t/release-evals.t> runs only these
 checks, on one workspace, with no Claude session.  That is how to try a change
 to them without paying for a run.
 
+=head2 One case, and fewer runs
+
+C<EVAL_CASE> runs only the case that it names, whether or not its skill
+changed.  C<EVAL_RUNS> sets the number of runs of each case, 3 by default.
+Use both to try a fix of one case for less than the whole suite costs.
+
+When an LLM grader fails, the test prints its votes.  It also says whether
+the judge saw the fixture unchanged.  In that case the run played no part,
+and F<scripts/ask-judge> can try the grader on that file with no run at all.
+
 Core-only, as F<t/packaging-templates.t> is.
 
 =cut
@@ -160,6 +170,19 @@ sub slurp {
     my $text = <$fh>;
     close($fh) or die "$path: $!\n";
     return $text;
+}
+
+# The votes of a failed LLM grader of $case, and whether the file that its
+# judge saw is the fixture unchanged.  If it is, the run played no part in the
+# failure, and scripts/ask-judge can try the grader in seconds.
+sub judge_report {
+    my ( $case, $grader ) = @_;
+    my $votes   = join q{ }, map { $_ ? 'PASS' : 'FAIL' } @{ $grader->{judgeVotes} };
+    my $md      = "evals/$case/graders/$grader->{name}.md";
+    my ($path)  = ( -e $md ? slurp($md) : q{} ) =~ m{ ^ focus: .*? path: \s* "([^"]+)" }m;
+    my $fixture = defined $path ? "evals/$case/fixture/$path" : undef;
+    my $same    = defined $fixture && -e $fixture && ( $grader->{evidence} // q{} ) eq slurp($fixture);
+    return "  judge votes: $votes.  It saw " . ( $same ? "$fixture unchanged, so the run played no part." : 'a file that differs from the fixture.' ) . "  Try the grader on that file: scripts/ask-judge $md FILE";
 }
 
 # Writes $text to the file at $path.  Dies if it cannot.
@@ -346,7 +369,8 @@ chdir $ROOT or die "$ROOT: $!";
 
 # Three runs of each case, with no baseline arm: what is checked is what the
 # skill produced, not how much it adds over no plugin at all.
-my $RUNS      = 3;
+my $RUNS = $ENV{EVAL_RUNS} // 3;
+die "EVAL_RUNS must be a whole number above 0, not $RUNS\n" unless $RUNS =~ m{ \A [1-9] \d* \z };
 my $THRESHOLD = '0.9';
 my $COST_CAP  = 20;
 my @TOOLS     = qw{Write Edit Bash};
@@ -395,6 +419,19 @@ my @changed;
 foreach my $skill ( sort keys %cases_of ) {
     my @paths = ( "skills/$skill", map { "evals/$_" } @{ $cases_of{$skill} } );
     push @changed, $skill if $tag eq q{} || ( $output->( qw{git diff --quiet}, $tag, '--', @paths ) )[1] != 0;
+}
+
+my $ONLY = $ENV{EVAL_CASE};
+if ( defined $ONLY ) {
+    my ($skill) = grep {
+        grep { $_ eq $ONLY }
+          @{ $cases_of{$_} }
+    } sort keys %cases_of;
+    ok( defined $skill, "EVAL_CASE names a case in evals/: $ONLY" ) or do {
+        done_testing();
+        exit 1;
+    };
+    @changed = ($skill);
 }
 
 if ( !@changed ) {
@@ -477,7 +514,7 @@ foreach my $skill (@changed) {
         local $ENV{TMPDIR} = $RUN_TMP;
         system(                                                         ## no critic (logicLAB::ProhibitShellDispatch) -- the eval is a run of claude
             @HIDE_SSH,
-            qw{claude plugin eval .},      '--case',  "$skill-*",
+            qw{claude plugin eval .},      '--case',  $ONLY // "$skill-*",
             '--runs',                      $RUNS,     qw{--ablation none --threshold},                   $THRESHOLD,
             '--max-cost-usd',              $COST_CAP, qw{--trust-plugin --no-publish --scaffold --json}, $json,
             qw{--keep-temp --allow-tools}, @TOOLS,
@@ -496,6 +533,7 @@ foreach my $skill (@changed) {
                 diag("run error: $run->{error}") if $run->{error};
                 foreach my $grader ( grep { !$_->{passed} } @{ $run->{graders} // [] } ) {
                     diag("failed: $grader->{name}");
+                    diag( judge_report( $case->{name}, $grader ) ) if $grader->{judgeVotes};
                 }
             }
         };
