@@ -29,7 +29,8 @@ C<UserPromptSubmit>.  It reads the hook's JSON on standard input, and prints a
 decision as JSON, or nothing to allow.  F<README.md> says what each gate asks for and why.
 
 It also runs for C<PostToolUse> on the Skill tool, to record the load, and for
-C<SessionStart> after a compaction, to forget the loads before it.  See
+C<SessionStart>, to tell the session how to write a Bash command and, after a
+compaction, to forget the loads before it.  See
 L</record_load(\%input)>.  It runs for C<PostToolUse> on Bash, Read, Grep and Glob
 to count the reads of a turn.  See C<read_nudge>.
 
@@ -264,6 +265,39 @@ our $EXPANSION_ADVICE = join q{  },
   'If the command needs logic, write a short script to your scratch directory, with the values in it, and run that file.',
   'A $ in single quotes, as in awk \'{print $2}\', is literal and allowed.';
 
+# What every session is told at its start, so that it writes a Bash command
+# that expansion_gate allows, and does not have to learn the rule from a refusal.
+our $SHELL_RULE = <<'EOF';
+# Shell commands
+
+This rule is for the commands that you run with the Bash tool.  It is not for a
+script that you write for people or for a program to use, such as a script in a
+repository or a template.  Write those as usual, with variables and loops, and
+quote each variable.
+
+Do not put a shell variable, a command substitution or a loop in a Bash call.
+A value that is empty or unset when the command runs changes what the command
+does.  For example, `rm -rf "$dir/"` becomes `rm -rf /` when `$dir` is empty.
+The perl-slop plugin refuses such a command.
+
+People use variables and loops to save themselves typing, and most of the
+shell that you learned from was written by people who hate tedious work.  You
+do not need that saving.  To write a command out once for each item costs you
+nothing.  Each literal command is also one that the user and the permission
+rules can read before it runs.  So do the tedious form every time:
+
+- Unroll a loop into one plain command for each item, in one call or in
+  several.
+- Read the output of one command, then write the value literally into the
+  next.  Do not keep it in a variable.
+- If a command needs logic, write a short script to your scratch directory,
+  with the values written into it, and run that file.
+- To change a file, use the Read and Edit tools.
+
+A `$` in single quotes is literal and allowed, as in `awk '{print $2}'`.  So is
+an assignment in front of a command, as in `FOO=bar make`.
+EOF
+
 # The start of a gh pr create, in the bare words of one command.
 our $PR_CREATE_RX = qr/${COMMAND_START_RX}gh\s+pr\s+create(?![\w-])/;
 
@@ -375,7 +409,7 @@ sub decide {
     return prompt_reminder($input) if $event eq 'UserPromptSubmit';
     return record_load($input)     if $event eq 'PostToolUse' && ( $input->{tool_name} // q{} ) eq 'Skill';
     return read_nudge($input)      if $event eq 'PostToolUse';
-    return forget_loads($input)    if $event eq 'SessionStart';
+    return session_start($input)   if $event eq 'SessionStart';
     return                         if $event ne 'PreToolUse';
 
     my $tool = $input->{tool_name}  // q{};
@@ -1438,11 +1472,29 @@ sub record_load {
     return;
 }
 
+=head2 session_start(\%input)
+
+For C<SessionStart>, from any source.  Calls C<forget_loads>, and returns the
+output that gives the session C<$SHELL_RULE> as context.  A compaction takes
+the rule out of the context too, so it comes back after one.
+
+=cut
+
+sub session_start {
+    my ($input) = @_;
+    forget_loads($input);
+    return {
+        hookSpecificOutput => {
+            hookEventName     => 'SessionStart',
+            additionalContext => $SHELL_RULE,
+        },
+    };
+}
+
 =head2 forget_loads(\%input)
 
-For C<SessionStart>.  After a compaction, removes the file of loads for the
-session, because a compaction takes the skills out of the context.  Returns
-undef.
+After a compaction, removes the file of loads for the session, because a
+compaction takes the skills out of the context.  Returns undef.
 
 =cut
 

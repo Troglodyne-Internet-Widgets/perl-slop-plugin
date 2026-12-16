@@ -78,6 +78,15 @@ apply to every project, Perl or not.
   are allowed.  A variable assignment such as `FOO=bar make` is allowed too.
   The hook runs this gate after the others, so a command first learns which
   skills it needs.  The gate does not read the remote command of `ssh`.
+
+  A SessionStart hook also tells every session the rule before its first
+  command, and again after each compaction, so that a session does not have to
+  learn it from a refusal.  The rule says why the long form is the right one
+  for a model.  People write variables and loops to save typing, and most of
+  the shell that a model learned from was written that way.  A model does not
+  need that saving, and the literal form removes a class of mistakes.  The
+  text is `$SHELL_RULE` in `hooks/skill-gates.pl`, beside the gate.  A test
+  checks that its examples agree with what the gate refuses and allows.
 - Before a Bash command that runs `kill`, `pkill`, `killall` or `pgrep`,
   `perl-slop:killing-processes`, for a process in any language.  This covers
   those commands after `sudo` or `xargs`, and in a command substitution.
@@ -200,7 +209,7 @@ session, in `CLAUDE_PLUGIN_DATA`.  The hooks also read the session
 transcript, which shows a skill that a user loads by its `/name`.  If either
 source shows a load, the load counts.  The record is needed because Claude Code
 writes the transcript late.  When the next hook runs, the transcript often
-does not show the last Skill call yet.  After a compaction, a SessionStart hook deletes the record.
+does not show the last Skill call yet.  After a compaction, the SessionStart hook deletes the record.
 
 Claude Code does not document the format of the transcript.  If a new
 version of Claude Code changes it, the hooks can stop seeing a skill that a

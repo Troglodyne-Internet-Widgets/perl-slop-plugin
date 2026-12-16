@@ -577,6 +577,27 @@ subtest 'a prompt gets reminders of information-security, and of profiling-perl 
     ok( !$ask->( 'make a PR to main',             $prose ),                                                           'nor for one to the main branch' );
 };
 
+subtest 'every session is told the rule of expansion_gate at its start' => sub {
+    foreach my $source (qw{startup resume clear compact}) {
+        my $out = PerlSlop::SkillGates::decide( { hook_event_name => 'SessionStart', source => $source, session_id => 'sess-rule' } ) // {};
+        is( $out->{hookSpecificOutput}{hookEventName},     'SessionStart',                    "$source: the output is for SessionStart" );
+        is( $out->{hookSpecificOutput}{additionalContext}, $PerlSlop::SkillGates::SHELL_RULE, "$source: and gives the rule as context" );
+    }
+
+    # The rule and the gate must agree, or the session is told one thing and
+    # refused for another.  Its example of harm is a command that the gate
+    # refuses, and each command that it calls allowed is one that the gate allows.
+    my ($paragraph) = $PerlSlop::SkillGates::SHELL_RULE =~ m/^(A[ ]`\$`[ ]in[ ]single[ ]quotes.*)\z/ms;
+    my @allowed = grep { index( $_, q{'} ) >= 0 || index( $_, q{=} ) >= 0 } ( $paragraph // q{} ) =~ m/`([^`]+)`/g;
+    is( scalar @allowed, 2, 'the rule names two commands that are allowed' ) or diag $paragraph;
+    foreach my $command (@allowed) {
+        is_deeply( [ PerlSlop::SkillGates::command_expansions($command) ], [], "and the gate allows $command" );
+    }
+
+    my ($harm) = $PerlSlop::SkillGates::SHELL_RULE =~ m/For[ ]example,[ ]`([^`]+)`/;
+    ok( defined $harm && PerlSlop::SkillGates::command_expansions($harm), 'and it refuses the example of harm' ) or diag $harm;
+};
+
 subtest 'a Bash command that expands a variable, substitutes a command or loops is refused' => sub {
     my %refused = (
         'echo $HOME'                                   => ['$HOME'],
