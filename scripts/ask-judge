@@ -59,7 +59,7 @@ for ((i = 1; i <= times; i++)); do
     answer="$(
         printf 'You are grading the output of a coding agent against a criterion.\n\nCriterion:\n%s\n\nAgent output (%s):\n%s\n\n%s' \
             "$criterion" "$file" "$(cat "$file")" "$ask" |
-            claude -p --model "$model" --tools '' --system-prompt 'You are a grader.' 2>&1 | head -n "$lines"
+            claude -p --model "$model" --tools '' --system-prompt 'You are a grader.' 2>/dev/null | head -n "$lines"
     )"
     echo "$answer" | tr '\n' ' '
     echo
