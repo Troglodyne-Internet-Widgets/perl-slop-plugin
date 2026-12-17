@@ -4,7 +4,7 @@ use strict;
 use warnings FATAL => 'all';
 use re '/aasx';
 
-=for stopwords eval evals namespaces AppArmor postfix perl LLM
+=for stopwords eval evals namespaces AppArmor postfix perl LLM reinstalls
 
 =head1 NAME
 
@@ -32,6 +32,14 @@ completes and scores what the Write tool alone could do.  Where it cannot, the
 user runs F<scripts/setup-eval-sandbox>, which changes the AppArmor policy of
 the host.  Each run is capped by
 C<--max-cost-usd>.  The report is left local.
+
+The runs are an experiment, so every run of a release uses one build of
+C<claude>.  This sets C<DISABLE_AUTOUPDATER> for the runs.  That cannot stop
+another session on the host, whose updater reinstalls C<claude> each time that
+it finds itself older than the latest release.  A run that starts during a
+reinstall fails with C<EACCES>.  So this also fails a skill whose runs saw the
+file of C<claude> change, and says to set C<DISABLE_AUTOUPDATER> for every
+session there.
 
 A case that starts from existing code has a C<case.yaml> beside its
 F<prompt.md>, and its C<scaffold_script> copies the code into the workspace of
@@ -149,6 +157,7 @@ Core-only, as F<t/packaging-templates.t> is.
 =cut
 
 use Test::More;
+use Cwd                 ();
 use ExtUtils::Installed ();
 use File::Basename      qw{basename dirname};
 use File::Copy          ();
@@ -387,20 +396,31 @@ sub failures {
     return scalar grep { !$_ } Test::More->builder->summary;
 }
 
-# Whether a program of this name is on the PATH.
+# The path that a shell runs for a program of this name, or undef when it is
+# not on the PATH.
 sub on_path {
     my ($program) = @_;
-    return scalar grep { -x "$_/$program" } split /:/, $ENV{PATH} // q{};    ## no critic (ValuesAndExpressions::ProhibitFiletest_rwxRWX) -- the mode bit is how a shell finds a program on PATH
+    my ($dir)     = grep { -x "$_/$program" } split /:/, $ENV{PATH} // q{};    ## no critic (ValuesAndExpressions::ProhibitFiletest_rwxRWX) -- the mode bit is how a shell finds a program on PATH
+    return defined $dir ? "$dir/$program" : undef;
 }
 
-plan skip_all => q{claude is not on the PATH} unless on_path(q{claude});
+my $CLAUDE = on_path(q{claude});
+plan skip_all => q{claude is not on the PATH} unless $CLAUDE;
+
+# The device, inode and mtime of the file that claude resolves to.  A
+# reinstall writes a new file, so all three can change; a missing file gives
+# an empty list.
+sub build_of_claude {
+    my @stat = stat( Cwd::abs_path($CLAUDE) // $CLAUDE );
+    return @stat ? [ @stat[ 0, 1, 9 ] ] : [];
+}
 
 my $output = sub {
     my (@cmd) = @_;
-    open( my $fh, '-|', @cmd ) or die "@cmd: $!";                            ## no critic (ProhibitPipeOpen) -- core-only, and what the command printed is the point
+    open( my $fh, '-|', @cmd ) or die "@cmd: $!";    ## no critic (ProhibitPipeOpen) -- core-only, and what the command printed is the point
     local $/ = undef;
     my $text = <$fh>;
-    close($fh);                                                              ## no critic (InputOutput::RequireCheckedSyscalls) -- false for any nonzero exit, which this returns
+    close($fh);                                      ## no critic (InputOutput::RequireCheckedSyscalls) -- false for any nonzero exit, which this returns
     return ( $text // q{}, $? >> 8 );
 };
 
@@ -506,6 +526,8 @@ sub denied_writes {
 # it also hides the keys from the runs.
 my @HIDE_SSH = -d "$ENV{HOME}/.ssh" ? ( qw{bwrap --dev-bind / / --die-with-parent --tmpfs}, "$ENV{HOME}/.ssh", '--' ) : ();
 
+my $BUILD = build_of_claude();
+
 foreach my $skill (@changed) {
     my $json = tempdir( CLEANUP => 1 ) . '/result.json';
 
@@ -514,7 +536,8 @@ foreach my $skill (@changed) {
     my $status = do {
         open( my $saved, '<&', \*STDIN )     or die "dup STDIN: $!";    ## no critic (InputOutput::RequireBriefOpen) -- held while the child runs, to give STDIN back after it
         open( STDIN,     '<',  '/dev/null' ) or die "/dev/null: $!";
-        local $ENV{TMPDIR} = $RUN_TMP;
+        local $ENV{TMPDIR}              = $RUN_TMP;
+        local $ENV{DISABLE_AUTOUPDATER} = 1;
         system(                                                         ## no critic (logicLAB::ProhibitShellDispatch) -- the eval is a run of claude
             @HIDE_SSH,
             qw{claude plugin eval .},      '--case',  $ONLY // "$skill-*",
@@ -525,6 +548,8 @@ foreach my $skill (@changed) {
         open( STDIN, '<&', $saved ) or die "restore STDIN: $!";
         $? >> 8;
     };
+
+    is_deeply( build_of_claude(), $BUILD, "$skill: every run used the claude that the first run used" ) or diag( "$CLAUDE was replaced while the runs ran, so a run can fail to start, or run another version.  " . 'Set DISABLE_AUTOUPDATER=1 in the env of the settings of every claude session on this host, ' . 'exit each session that started before it, and run this again.' );
 
     my $result = eval { JSON::PP->new->decode( slurp($json) ) };
     ok( $result, "$skill: the eval wrote its result" ) or do { diag $@; next };

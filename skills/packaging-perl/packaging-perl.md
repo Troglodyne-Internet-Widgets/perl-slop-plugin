@@ -319,6 +319,13 @@ sub triple {
 The section reads the arguments, the types and the return values that the code
 of the sub shows, and takes the rest from the blurb. `perldoc Pod::Coverage::More::Blurb` lists the tags.
 
+The name in each `@param` must be the name of the variable that the sub
+unpacks the argument into, because the section matches the two by name. If the
+sub says `my ($rotated) = @_;`, the blurb says `@param rotated Str ...`, and
+not `@param string`. Otherwise the test of the build fails with
+`No type declared for arg rotated of rot13`. No test in the tree finds this,
+because only the build has that test.
+
 In a new module, document each public sub with a blurb, and write no `=head2`
 or `=method` for it. A blurb says only what the code cannot show, so it is
 shorter than the POD that it replaces, and it is next to the code that it
