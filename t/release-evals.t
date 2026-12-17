@@ -106,6 +106,13 @@ then matched with.  It does not report a C<qr//>.
 
 =back
 
+A case of testing-perl about order, in C<%LISTS>, has the run write a test of
+two lists.  No caller needs the order of one list, and a caller needs the order
+of the other.  For each run, the checks run that test three times: as the run
+left it, with the first list reversed, and with the second list reversed.  It
+must pass the first two times, and fail the third.  So it compares the first
+list as a bag, and pins the order of the second.
+
 C<--keep-temp> keeps each run's directory, and the distribution is under
 F<sealed/home/cwd> in it.  The distribution is model-written code, and its
 F<dist.ini> and F<.git> are configuration that dzil and git load.  So the checks
@@ -368,8 +375,73 @@ PERL
     return;
 }
 
+# The lists of each case of testing-perl about order: the test that the run
+# writes, the package that it tests, and the subs whose order no caller needs
+# (bags) and whose order a caller needs (sequences).
+my %LISTS = (
+    'testing-perl-unordered-list' => { test => 't/Scratch-Account.t', package => 'Scratch::Account', bags => ['limit_names'], sequences => ['steps'] },
+);
+
+# Loaded with -MZZReverse=PACKAGE,SUB: once PACKAGE loads, SUB returns its
+# list reversed.  An override of require, because FindBin::libs puts lib/
+# ahead of any hook in @INC.
+my $REVERSE = <<'PERL';
+package ZZReverse;
+use strict;
+use warnings;
+
+sub import {
+    my ( undef, $package, $sub ) = @_;
+    ( my $file = "$package.pm" ) =~ s{::}{/}g;
+    my $reversed;
+    no strict 'refs';
+    *CORE::GLOBAL::require = sub {
+        my ($wanted) = @_;
+        my $loaded = CORE::require($wanted);
+        if ( !$reversed && $wanted eq $file ) {
+            $reversed = 1;
+            no warnings 'redefine';
+            my $real = \&{"${package}::$sub"};
+            *{"${package}::$sub"} = sub { return reverse $real->(@_) };
+        }
+        return $loaded;
+    };
+    return;
+}
+
+1;
+PERL
+
+# Whether the test that a run wrote compares each list as its case needs: it
+# must pass with a bag reversed, and fail with a sequence reversed.  $workspace
+# is the directory that the run worked in.
+sub check_lists {
+    my ( $label, $case, $workspace ) = @_;
+    my $lists = $LISTS{$case};
+
+    ok( -e "$workspace/$lists->{test}", "$label: the run left $lists->{test}" ) or return;
+    my $copy = tempdir( CLEANUP => 1 );
+    system( 'cp', '-a', "$workspace/.", $copy ) == 0 or return fail("$label: copy $workspace");    ## no critic (logicLAB::ProhibitShellDispatch) -- a tree with its modes and links, which core cannot copy
+    make_path("$copy/zz-lib");
+    spew( "$copy/zz-lib/ZZReverse.pm", $REVERSE );
+
+    my ( $said, $status ) = $sandboxed->( $copy, {}, qw{prove -l}, $lists->{test} );
+    is( $status, 0, "$label: $lists->{test} passes" ) or return diag($said);
+
+    foreach my $sub ( @{ $lists->{bags} } ) {
+        ( $said, $status ) = $sandboxed->( $copy, { PERL5OPT => "-Izz-lib -MZZReverse=$lists->{package},$sub" }, qw{prove -l}, $lists->{test} );
+        is( $status, 0, "$label: and passes with $sub() reversed, so it compares that list as a bag" ) or diag($said);
+    }
+    foreach my $sub ( @{ $lists->{sequences} } ) {
+        ( $said, $status ) = $sandboxed->( $copy, { PERL5OPT => "-Izz-lib -MZZReverse=$lists->{package},$sub" }, qw{prove -l}, $lists->{test} );
+        isnt( $status, 0, "$label: and fails with $sub() reversed, so it pins the order that its caller needs" ) or diag($said);
+    }
+    return;
+}
+
 if ( my $workspace = $ENV{CHECK_WORKSPACE} ) {
-    check_distribution( $workspace, $ENV{CHECK_CASE} // 'packaging-perl-modern', $workspace );
+    my $case = $ENV{CHECK_CASE} // 'packaging-perl-modern';
+    $LISTS{$case} ? check_lists( $workspace, $case, $workspace ) : check_distribution( $workspace, $case, $workspace );
     done_testing();
     exit 0;
 }
@@ -597,6 +669,7 @@ foreach my $skill (@changed) {
             my $failed_before = failures();
             is_deeply( denied_writes($root), [], "$label: its sandbox let its shell write where the run worked" );
             check_distribution( $label, $case->{name}, "$root/sealed/home/cwd" ) if $skill eq 'packaging-perl';
+            check_lists( $label, $case->{name}, "$root/sealed/home/cwd" )        if $LISTS{ $case->{name} };
 
             system( qw{chmod -R u+rwX}, $root );    ## no critic (logicLAB::ProhibitShellDispatch) -- core has no chmod of a tree
             if ( !$run->{passed} || $run->{error} || failures() > $failed_before ) {

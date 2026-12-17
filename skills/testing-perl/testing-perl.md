@@ -11,7 +11,7 @@ I'm using the perl-slop:testing-perl skill to write or run Perl tests.
 The purpose of a test is to formalize the system under test's *functional* and *non-functional* characteristics.
 
 1. Functional characteristics are *cardinal*.     There exists a closed form solution to this problem; a definitive answer.
-2. Non-Functional characteristics are *ordinal*.  There isn't a *wrong* answer, simply better or worse.  Ex. Performance, Accuracy of Approximations, Matters of Taste
+2. Non-Functional characteristics are *ordinal*.  No answer is wrong.  Given the same initial conditions, and all else equal, one result is preferable to another.  Ex. Performance, Accuracy of Approximations, Matters of Taste
 
 A test is one of three types:
 
@@ -110,6 +110,11 @@ When testing a function's *outputs*, be very sure about the domain of acceptable
 while invalid input results in an error rather than acceptable-looking but invalid output.
 
 Compare a list as a bag, unless code outside the tests depends on its order.
+Whether the order matters is a functional question, with one right answer, and the callers of the list give it.
+Order alone says only that one item comes before another.
+When a caller runs the items in sequence, each item takes a place on a number line: step 1, step 2, step 3.
+Then the place of each item is a cardinal fact, and the test pins it.
+A bag has no such line, so the test compares only its items and how many of each there are.
 Use `cmp_bag` of Test::Deep, `bag()` inside `cmp_deeply`, or `bag` of Test2::Tools::Compare.
 A list can come out in one order by accident: the keys of a hash, the rows of a query with no `ORDER BY`, or the lines of a YAML mapping.
 Do not pin that order with `is_deeply`, because such a test freezes an accident.

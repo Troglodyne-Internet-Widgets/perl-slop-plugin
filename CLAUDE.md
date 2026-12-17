@@ -6,7 +6,7 @@ A skill has two things to test, and each needs a different kind of test.
 
 The first is the files of the skill: its instructions, and the templates and scripts that ship with it. The tests in `t/` cover those, with no Claude session. Test what a program does with such a file, not what the file says. The `testing-perl` skill says why.
 
-The second is what Claude makes with the skill. For packaging-perl, that is a distribution that builds, with a profile that enables the right policies. Only a run of Claude makes that output. So a case in `evals/` gives Claude a request, and `t/release-evals.t` runs the real tools on what the run built. A grader of `claude plugin eval` can only read a file, the trace or a tool call. So a check that must run a program goes in `check_distribution` in `t/release-evals.t`, not in a grader.
+The second is what Claude makes with the skill. For packaging-perl, that is a distribution that builds, with a profile that enables the right policies. Only a run of Claude makes that output. So a case in `evals/` gives Claude a request, and `t/release-evals.t` runs the real tools on what the run built. A grader of `claude plugin eval` can only read a file, the trace or a tool call. So a check that must run a program goes in `t/release-evals.t`, not in a grader: in `check_distribution` for packaging-perl, and in `check_lists` for a test that must compare a list as a bag or pin its order.
 
 Use the cheapest check that answers the question:
 
