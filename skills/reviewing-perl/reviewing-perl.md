@@ -306,6 +306,27 @@ spends some of it, so each one has to earn its place.
   Don't use a word like 'shape' to describe a function when 'interface' is more precise.
   Words have specific meanings, and you must choose the best match with the least
   ambiguity of meaning, not the one in widest parlance.
+- **Give each concept a term of its own.** Two concepts get two terms, even
+  when they have the same structure.  This rule covers identifiers, POD,
+  comments and commit messages.  A machine that relies on another machine is
+  a link in a graph, but "edge" can already name a host at the edge of a
+  network.  A link that you call an edge then reads as that host, so call
+  it a reliance.  Before you use a term, search the code and its
+  documentation for it.  If the term already means something else there,
+  choose another term.  Do not borrow a term from another field only because
+  its structure fits.
+- **Name a sub for what it does.** Give an active verb only to a sub that
+  changes state, such as a file, a database, a connection or a remote
+  service.  A sub that only gathers or computes information gets a noun or a
+  passive name, for the thing that it returns.  A sub called `fetch_page`
+  must fetch the page.  If it only returns the URL of the page, call it
+  `page_url`.  Many words can be a noun or a verb, such as grant, issue,
+  update and route.  Such a word reads as a verb at the start of a name, and
+  it can also read as a verb alone.  So in the name of a sub that changes
+  nothing, put such a word after a noun, as in `server_route`, or choose a
+  word that can only be a noun.  Take the name from what the sub returns,
+  not from the goal of its caller.  Before you copy the name pattern of a
+  sibling sub, apply this rule to the sibling.
 - **Spell in American English everywhere.** This rule covers identifiers, hash
   keys, strings, test names, comments, POD and commit messages: `color`, not
   `colour`, and `initialize`, not `initialise`.  `Documentation::PodSpelling`
