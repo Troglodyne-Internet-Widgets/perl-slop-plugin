@@ -34,12 +34,13 @@ the host.  Each run is capped by
 C<--max-cost-usd>.  The report is left local.
 
 The runs are an experiment, so every run of a release uses one build of
-C<claude>.  This sets C<DISABLE_AUTOUPDATER> for the runs.  That cannot stop
-another session on the host, whose updater reinstalls C<claude> each time that
-it finds itself older than the latest release.  A run that starts during a
-reinstall fails with C<EACCES>.  So this also fails a skill whose runs saw the
-file of C<claude> change, and says to set C<DISABLE_AUTOUPDATER> for every
-session there.
+C<claude>.  An updater on the host can replace the installed C<claude> at any
+time.  For example, every session older than the latest release reinstalls it
+again every few minutes, and a run that starts during a reinstall fails with
+C<EACCES>.  So this copies C<claude> into a directory of its own, and runs the
+eval with that directory first on the C<PATH>, and with
+C<DISABLE_AUTOUPDATER> set.  The eval and every run that it starts then use the
+copy, which no updater knows about.  The copy is removed at the end.
 
 A case that starts from existing code has a C<case.yaml> beside its
 F<prompt.md>, and its C<scaffold_script> copies the code into the workspace of
@@ -105,6 +106,13 @@ then matched with.  It does not report a C<qr//>.
 
 =back
 
+A case of testing-perl about order, in C<%LISTS>, has the run write a test of
+two lists.  No caller needs the order of one list, and a caller needs the order
+of the other.  For each run, the checks run that test three times: as the run
+left it, with the first list reversed, and with the second list reversed.  It
+must pass the first two times, and fail the third.  So it compares the first
+list as a bag, and pins the order of the second.
+
 C<--keep-temp> keeps each run's directory, and the distribution is under
 F<sealed/home/cwd> in it.  The distribution is model-written code, and its
 F<dist.ini> and F<.git> are configuration that dzil and git load.  So the checks
@@ -157,7 +165,6 @@ Core-only, as F<t/packaging-templates.t> is.
 =cut
 
 use Test::More;
-use Cwd                 ();
 use ExtUtils::Installed ();
 use File::Basename      qw{basename dirname};
 use File::Copy          ();
@@ -368,8 +375,73 @@ PERL
     return;
 }
 
+# The lists of each case of testing-perl about order: the test that the run
+# writes, the package that it tests, and the subs whose order no caller needs
+# (bags) and whose order a caller needs (sequences).
+my %LISTS = (
+    'testing-perl-unordered-list' => { test => 't/Scratch-Account.t', package => 'Scratch::Account', bags => ['limit_names'], sequences => ['steps'] },
+);
+
+# Loaded with -MZZReverse=PACKAGE,SUB: once PACKAGE loads, SUB returns its
+# list reversed.  An override of require, because FindBin::libs puts lib/
+# ahead of any hook in @INC.
+my $REVERSE = <<'PERL';
+package ZZReverse;
+use strict;
+use warnings;
+
+sub import {
+    my ( undef, $package, $sub ) = @_;
+    ( my $file = "$package.pm" ) =~ s{::}{/}g;
+    my $reversed;
+    no strict 'refs';
+    *CORE::GLOBAL::require = sub {
+        my ($wanted) = @_;
+        my $loaded = CORE::require($wanted);
+        if ( !$reversed && $wanted eq $file ) {
+            $reversed = 1;
+            no warnings 'redefine';
+            my $real = \&{"${package}::$sub"};
+            *{"${package}::$sub"} = sub { return reverse $real->(@_) };
+        }
+        return $loaded;
+    };
+    return;
+}
+
+1;
+PERL
+
+# Whether the test that a run wrote compares each list as its case needs: it
+# must pass with a bag reversed, and fail with a sequence reversed.  $workspace
+# is the directory that the run worked in.
+sub check_lists {
+    my ( $label, $case, $workspace ) = @_;
+    my $lists = $LISTS{$case};
+
+    ok( -e "$workspace/$lists->{test}", "$label: the run left $lists->{test}" ) or return;
+    my $copy = tempdir( CLEANUP => 1 );
+    system( 'cp', '-a', "$workspace/.", $copy ) == 0 or return fail("$label: copy $workspace");    ## no critic (logicLAB::ProhibitShellDispatch) -- a tree with its modes and links, which core cannot copy
+    make_path("$copy/zz-lib");
+    spew( "$copy/zz-lib/ZZReverse.pm", $REVERSE );
+
+    my ( $said, $status ) = $sandboxed->( $copy, {}, qw{prove -l}, $lists->{test} );
+    is( $status, 0, "$label: $lists->{test} passes" ) or return diag($said);
+
+    foreach my $sub ( @{ $lists->{bags} } ) {
+        ( $said, $status ) = $sandboxed->( $copy, { PERL5OPT => "-Izz-lib -MZZReverse=$lists->{package},$sub" }, qw{prove -l}, $lists->{test} );
+        is( $status, 0, "$label: and passes with $sub() reversed, so it compares that list as a bag" ) or diag($said);
+    }
+    foreach my $sub ( @{ $lists->{sequences} } ) {
+        ( $said, $status ) = $sandboxed->( $copy, { PERL5OPT => "-Izz-lib -MZZReverse=$lists->{package},$sub" }, qw{prove -l}, $lists->{test} );
+        isnt( $status, 0, "$label: and fails with $sub() reversed, so it pins the order that its caller needs" ) or diag($said);
+    }
+    return;
+}
+
 if ( my $workspace = $ENV{CHECK_WORKSPACE} ) {
-    check_distribution( $workspace, $ENV{CHECK_CASE} // 'packaging-perl-modern', $workspace );
+    my $case = $ENV{CHECK_CASE} // 'packaging-perl-modern';
+    $LISTS{$case} ? check_lists( $workspace, $case, $workspace ) : check_distribution( $workspace, $case, $workspace );
     done_testing();
     exit 0;
 }
@@ -407,20 +479,12 @@ sub on_path {
 my $CLAUDE = on_path(q{claude});
 plan skip_all => q{claude is not on the PATH} unless $CLAUDE;
 
-# The device, inode and mtime of the file that claude resolves to.  A
-# reinstall writes a new file, so all three can change; a missing file gives
-# an empty list.
-sub build_of_claude {
-    my @stat = stat( Cwd::abs_path($CLAUDE) // $CLAUDE );
-    return @stat ? [ @stat[ 0, 1, 9 ] ] : [];
-}
-
 my $output = sub {
     my (@cmd) = @_;
-    open( my $fh, '-|', @cmd ) or die "@cmd: $!";    ## no critic (ProhibitPipeOpen) -- core-only, and what the command printed is the point
+    open( my $fh, '-|', @cmd ) or die "@cmd: $!";                              ## no critic (ProhibitPipeOpen) -- core-only, and what the command printed is the point
     local $/ = undef;
     my $text = <$fh>;
-    close($fh);                                      ## no critic (InputOutput::RequireCheckedSyscalls) -- false for any nonzero exit, which this returns
+    close($fh);                                                                ## no critic (InputOutput::RequireCheckedSyscalls) -- false for any nonzero exit, which this returns
     return ( $text // q{}, $? >> 8 );
 };
 
@@ -526,7 +590,19 @@ sub denied_writes {
 # it also hides the keys from the runs.
 my @HIDE_SSH = -d "$ENV{HOME}/.ssh" ? ( qw{bwrap --dev-bind / / --die-with-parent --tmpfs}, "$ENV{HOME}/.ssh", '--' ) : ();
 
-my $BUILD = build_of_claude();
+# The private copy of claude that the eval and its runs use.  A copy, not a
+# link, so that nothing that writes the installed file can reach it.  The copy
+# can still catch a reinstall half done, so it must answer --version.
+my $PRIVATE_BIN = tempdir( 'claude-XXXXXX', DIR => $RUN_TMP, CLEANUP => 1 );
+my $PRIVATE     = "$PRIVATE_BIN/claude";
+my ( $version, $broken ) = File::Copy::cp( $CLAUDE, $PRIVATE ) ? $output->( $PRIVATE, '--version' ) : ( q{}, 1 );
+chomp $version;
+ok( !$broken && $version ne q{}, "the runs use a private copy of $CLAUDE, which runs" ) or do {
+    diag("Copy $CLAUDE to $PRIVATE, and run it with --version: $!");
+    done_testing();
+    exit 1;
+};
+note("The runs use claude $version");
 
 foreach my $skill (@changed) {
     my $json = tempdir( CLEANUP => 1 ) . '/result.json';
@@ -538,18 +614,17 @@ foreach my $skill (@changed) {
         open( STDIN,     '<',  '/dev/null' ) or die "/dev/null: $!";
         local $ENV{TMPDIR}              = $RUN_TMP;
         local $ENV{DISABLE_AUTOUPDATER} = 1;
+        local $ENV{PATH}                = "$PRIVATE_BIN:$ENV{PATH}";
         system(                                                         ## no critic (logicLAB::ProhibitShellDispatch) -- the eval is a run of claude
             @HIDE_SSH,
-            qw{claude plugin eval .},      '--case',  $ONLY // "$skill-*",
-            '--runs',                      $RUNS,     qw{--ablation none --threshold},                   $THRESHOLD,
-            '--max-cost-usd',              $COST_CAP, qw{--trust-plugin --no-publish --scaffold --json}, $json,
+            $PRIVATE,         qw{plugin eval .}, '--case',                                          $ONLY // "$skill-*",
+            '--runs',         $RUNS,             qw{--ablation none --threshold},                   $THRESHOLD,
+            '--max-cost-usd', $COST_CAP,         qw{--trust-plugin --no-publish --scaffold --json}, $json,
             qw{--keep-temp --allow-tools}, @TOOLS,
         );
         open( STDIN, '<&', $saved ) or die "restore STDIN: $!";
         $? >> 8;
     };
-
-    is_deeply( build_of_claude(), $BUILD, "$skill: every run used the claude that the first run used" ) or diag( "$CLAUDE was replaced while the runs ran, so a run can fail to start, or run another version.  " . 'Set DISABLE_AUTOUPDATER=1 in the env of the settings of every claude session on this host, ' . 'exit each session that started before it, and run this again.' );
 
     my $result = eval { JSON::PP->new->decode( slurp($json) ) };
     ok( $result, "$skill: the eval wrote its result" ) or do { diag $@; next };
@@ -594,6 +669,7 @@ foreach my $skill (@changed) {
             my $failed_before = failures();
             is_deeply( denied_writes($root), [], "$label: its sandbox let its shell write where the run worked" );
             check_distribution( $label, $case->{name}, "$root/sealed/home/cwd" ) if $skill eq 'packaging-perl';
+            check_lists( $label, $case->{name}, "$root/sealed/home/cwd" )        if $LISTS{ $case->{name} };
 
             system( qw{chmod -R u+rwX}, $root );    ## no critic (logicLAB::ProhibitShellDispatch) -- core has no chmod of a tree
             if ( !$run->{passed} || $run->{error} || failures() > $failed_before ) {
