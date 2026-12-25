@@ -78,6 +78,17 @@ check("format indents", formatted, "    my $name = shift;");
 // The server answers null where there is nothing to show; the tools say so.
 check("definition on a blank line", await callTool("perl_definition", { path: sample, line: 2, character: 0 }), "No definition");
 check("hover on a blank line", await callTool("perl_hover", { path: sample, line: 2, character: 0 }), "No hover information");
+// Editing a file after it was opened must re-sync, not answer from the
+// first didOpen: break the sample, then check the new diagnostics appear.
+writeFileSync(sample, 'package Sample;\nuse strict;\n\nsub greet {\n    my $x = ;\n}\n1;\n');
+check("diagnostics after an edit re-check the new text", await callTool("perl_diagnostics", { path: sample }), "syntax error");
+writeFileSync(sample, 'package Sample;\nuse strict;\n\nsub greet {\n    my $name = shift;\n    return "hello $name";\n}\n1;\n');
+// The restored file has critic warnings (package case, no use warnings),
+// but the syntax error from the broken text must be gone.
+const restored = await callTool("perl_diagnostics", { path: sample });
+console.log(`${!restored.includes("syntax error") && restored.includes("Critic") ? "PASS" : "FAIL"} diagnostics after restoring the file :: ${restored.slice(0, 120).replace(/\n/g, " | ")}`);
+if (restored.includes("syntax error") || !restored.includes("Critic")) fails++;
+
 // A file that does not exist is reported, not thrown past the harness.
 check("diagnostics on a missing file", await callTool("perl_diagnostics", { path: path.join(scratch, "no-such.pm") }), "failed");
 

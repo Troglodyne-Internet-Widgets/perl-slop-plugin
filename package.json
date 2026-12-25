@@ -1,6 +1,6 @@
 {
   "name": "perl-slop-pi",
-  "version": "0.22.0",
+  "version": "0.24.0",
   "description": "Perl development skills, prompt templates and enforcement gates for Pi (Agent Skills spec). Port of the Claude Code perl-slop plugin.",
   "license": "MIT",
   "keywords": [

@@ -229,7 +229,10 @@ such `update`, as for the profile.
 `update` also writes `AGENTS.md` from its template and the `.perl-slop.json`
 that the gates read, and `check` fails a distribution without them.
 `AGENTS.md` is the procedure an agent follows here, and both Pi and Claude
-read it first. `.perl-slop.json` requires the skill
+read it first. The scaffold writes no `.claude/settings.json`, so a scaffolded
+distribution does not enable perl-slop or simple-english for Claude Code
+users: `AGENTS.md` is the guidance they get instead, and `.perl-slop.json`
+requires the skill
 `simple-english:simple-english` before an edit of a Markdown file, a POD file
 or `Changes`. The hooks of this plugin ignore a key in `.perl-slop.json` that
 they do not read, so `check` fails such a key. Commit both files.

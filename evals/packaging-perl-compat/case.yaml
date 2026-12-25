@@ -1,7 +1,7 @@
 schema_version: "1"
 name: packaging-perl-compat
-# The scaffold's .claude/settings.json enables simple-english, and its
-# .perl-slop.json gates prose on a skill of it.  t/release-evals.t copies the
+# The scaffold writes AGENTS.md and a .perl-slop.json that gates prose on a
+# skill of simple-english.  t/release-evals.t copies the
 # installed plugin into .eval-plugins, because a case can load only plugins
 # inside this repository.
 plugins:

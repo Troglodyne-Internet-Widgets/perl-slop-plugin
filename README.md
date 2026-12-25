@@ -19,7 +19,7 @@ The skills, prompt templates and gates also ship as a Pi package, with a
 Perlnavigator LSP client on top.  Install it with one command:
 
 ```sh
-pi install git:github.com/Troglodyne-Internet-Widgets/perl-slop-plugin@v0.22.0
+pi install git:github.com/Troglodyne-Internet-Widgets/perl-slop-plugin@perl-slop--v0.24.0
 ```
 
 `PI.md` has the prerequisites (a `perlnavigator` package and a perlbrew

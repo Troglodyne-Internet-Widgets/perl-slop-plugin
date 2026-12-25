@@ -67,7 +67,7 @@ policies that it enables with the template profile that the case calls for, in
 C<%CASE>.  That is the profile for the floor, copied whole.
 
 =item * The F<META.json> that C<dzil build> writes names the distribution, and
-requires the perl that the case calls for.  The build has no F<CLAUDE.md>,
+requires the perl that the case calls for.  The build has no F<AGENTS.md>,
 F<git-hooks/>, F<dist.ini> or dotfile, which F<MANIFEST.SKIP> and
 C<[Git::GatherDir]> keep out.
 

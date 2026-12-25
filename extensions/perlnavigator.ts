@@ -84,8 +84,15 @@ class PerlnavigatorClient {
   private nextId = 1;
   private pending = new Map<number, { resolve: (msg: JsonObject) => void; reject: (err: Error) => void }>();
   private diagnostics = new Map<string, Diagnostic[]>();
-  private diagnosticsWaiters = new Map<string, Array<() => void>>();
-  private openDocuments = new Set<string>();
+  /** How many publishDiagnostics each uri has produced, so a wait can ask
+   *  for a publish newer than the one current when a change was sent.  The
+   *  server publishes compile and critic diagnostics separately, and its
+   *  didChange check is debounced, so a trailing publish from the previous
+   *  text can arrive after the change. */
+  private diagnosticsEpoch = new Map<string, number>();
+  private diagnosticsWaiters = new Map<string, Array<{ epoch: number; resolve: () => void; reject: (err: Error) => void }>>();
+  /** uri -> the text and version the server last held, for re-syncing on edit. */
+  private openDocuments = new Map<string, { text: string; version: number }>();
   private initialized = false;
   private root: string;
 
@@ -102,17 +109,30 @@ class PerlnavigatorClient {
     const child = spawn("perlnavigator", ["--stdio"], { stdio: ["pipe", "pipe", "ignore"] });
     this.child = child;
     child.stdout.on("data", (chunk: Buffer) => this.onData(chunk));
-    child.on("exit", () => {
-      for (const { reject } of this.pending.values()) reject(new Error("perlnavigator exited"));
-      this.pending.clear();
-      this.child = undefined;
-      this.initialized = false;
-    });
-    child.on("error", (err) => {
-      for (const { reject } of this.pending.values()) reject(err);
-      this.pending.clear();
-    });
+    // A write to a dead pipe emits EPIPE on stdin; unhandled, that crashes Pi.
+    child.stdin.on("error", () => {});
+    child.on("exit", () => this.dropChild(new Error("perlnavigator exited")));
+    child.on("error", (err) => this.dropChild(err));
     return child;
+  }
+
+  /** Forget everything the dead child knew: pending requests and diagnostics
+   *  waiters are rejected, and the open-document and diagnostics caches are
+   *  cleared, so the next call starts a fresh server and re-opens the files
+   *  instead of waiting on state the new server never saw. */
+  private dropChild(err: Error): void {
+    for (const { reject } of this.pending.values()) reject(err);
+    this.pending.clear();
+    for (const waiters of this.diagnosticsWaiters.values()) {
+      for (const waiter of waiters) waiter.reject(err);
+    }
+    this.diagnosticsWaiters.clear();
+    this.child = undefined;
+    this.initialized = false;
+    this.buffer = Buffer.alloc(0);
+    this.openDocuments.clear();
+    this.diagnostics.clear();
+    this.diagnosticsEpoch.clear();
   }
 
   private onData(chunk: Buffer): void {
@@ -155,9 +175,15 @@ class PerlnavigatorClient {
       const params = msg.params as { uri: string; diagnostics?: Diagnostic[] } | undefined;
       if (params?.uri) {
         this.diagnostics.set(params.uri, params.diagnostics ?? []);
-        const waiters = this.diagnosticsWaiters.get(params.uri) ?? [];
-        this.diagnosticsWaiters.delete(params.uri);
-        for (const wake of waiters) wake();
+        const epoch = (this.diagnosticsEpoch.get(params.uri) ?? 0) + 1;
+        this.diagnosticsEpoch.set(params.uri, epoch);
+        const remaining: Array<{ epoch: number; resolve: () => void; reject: (err: Error) => void }> = [];
+        for (const waiter of this.diagnosticsWaiters.get(params.uri) ?? []) {
+          if (epoch > waiter.epoch) waiter.resolve();
+          else remaining.push(waiter);
+        }
+        if (remaining.length) this.diagnosticsWaiters.set(params.uri, remaining);
+        else this.diagnosticsWaiters.delete(params.uri);
       }
     }
   }
@@ -174,11 +200,13 @@ class PerlnavigatorClient {
   }
 
   private send(msg: JsonObject): void {
+    const child = this.start();
+    if (child.stdin.destroyed || !child.stdin.writable) return;
     const body = JSON.stringify(msg);
-    this.start().stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    child.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
   }
 
-  private request<T = unknown>(method: string, params?: unknown): Promise<T> {
+  request<T = unknown>(method: string, params?: unknown): Promise<T> {
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -215,34 +243,82 @@ class PerlnavigatorClient {
     this.initialized = true;
   }
 
-  /** Open the document if needed and wait until the server has run its
-   *  checks on it (the first publishDiagnostics), so later requests see
-   *  the fetched document settings. */
+  /** Open the document if needed, re-sync it when the file has changed
+   *  since the server last saw it, and wait until the server has run its
+   *  checks on the current text (publishDiagnostics), so later requests
+   *  see the fetched document settings and the current version. */
   async ensureOpen(file: string): Promise<string> {
     await this.ensureInitialized();
     const uri = fileUri(path.resolve(file));
-    if (!this.openDocuments.has(uri)) {
-      const text = readFileSync(uriToPath(uri), "utf8");
+    const text = readFileSync(uriToPath(uri), "utf8");
+    const held = this.openDocuments.get(uri);
+    // Only wait when opening or re-syncing: a call on unchanged text uses
+    // the cached diagnostics.  Capture the epoch first, so the wait below
+    // blocks for a publish produced by this change, not a trailing one
+    // from the previous text.
+    const epoch = this.diagnosticsEpoch.get(uri) ?? 0;
+    if (!held) {
       this.notify("textDocument/didOpen", {
         textDocument: { uri, languageId: "perl", version: 1, text },
       });
-      this.openDocuments.add(uri);
+      this.openDocuments.set(uri, { text, version: 1 });
+    } else if (held.text !== text) {
+      // No range: a full-document replacement, which the server's
+      // TextDocuments manager accepts.
+      const version = held.version + 1;
+      this.notify("textDocument/didChange", {
+        textDocument: { uri, version },
+        contentChanges: [{ text }],
+      });
+      // The server debounces didChange by a second; a save validates at
+      // once, so the wait below sees the new text promptly instead of
+      // possibly resolving on a straggler publish from the previous one.
+      this.notify("textDocument/didSave", { textDocument: { uri } });
+      this.openDocuments.set(uri, { text, version });
+    } else {
+      return uri;
     }
-    if (!this.diagnostics.has(uri)) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => reject(new Error(`perlnavigator: no diagnostics for ${uri} in ${DIAGNOSTICS_TIMEOUT_MS / 1000}s`)),
-          DIAGNOSTICS_TIMEOUT_MS,
-        );
-        const waiters = this.diagnosticsWaiters.get(uri) ?? [];
-        waiters.push(() => {
+    await this.waitForFreshDiagnostics(uri, epoch);
+    return uri;
+  }
+
+  /** Wait for a publishDiagnostics newer than `epoch`, then for publishes
+   *  to go quiet: a validation that was already running when the change
+   *  was sent can publish the previous text after the new one, and the
+   *  latest publish is the one for the current text. */
+  private async waitForFreshDiagnostics(uri: string, epoch: number): Promise<void> {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`perlnavigator: no diagnostics for ${uri} in ${DIAGNOSTICS_TIMEOUT_MS / 1000}s`)),
+        DIAGNOSTICS_TIMEOUT_MS,
+      );
+      const waiters = this.diagnosticsWaiters.get(uri) ?? [];
+      waiters.push({
+        epoch,
+        resolve: () => {
           clearTimeout(timer);
           resolve();
-        });
-        this.diagnosticsWaiters.set(uri, waiters);
+        },
+        reject: (err) => {
+          clearTimeout(timer);
+          reject(err);
+        },
       });
+      this.diagnosticsWaiters.set(uri, waiters);
+    });
+    const deadline = Date.now() + DIAGNOSTICS_TIMEOUT_MS;
+    let lastEpoch = this.diagnosticsEpoch.get(uri) ?? 0;
+    let quietSince = Date.now();
+    while (Date.now() - quietSince < 300) {
+      if (Date.now() > deadline) throw new Error(`perlnavigator: diagnostics for ${uri} did not settle`);
+      if (!this.child) throw new Error("perlnavigator exited");
+      await new Promise((r) => setTimeout(r, 50));
+      const current = this.diagnosticsEpoch.get(uri) ?? 0;
+      if (current !== lastEpoch) {
+        lastEpoch = current;
+        quietSince = Date.now();
+      }
     }
-    return uri;
   }
 
   diagnosticsFor(uri: string): Diagnostic[] {
@@ -258,8 +334,7 @@ class PerlnavigatorClient {
       // Shutting down an already-dead server is fine.
     }
     this.child.kill();
-    this.child = undefined;
-    this.initialized = false;
+    this.dropChild(new Error("perlnavigator shut down"));
   }
 }
 
@@ -324,7 +399,7 @@ export default function (pi: ExtensionAPI) {
     async execute(_id, params, _signal, _onUpdate, ctx) {
       try {
         const uri = await getClient(ctx.cwd).ensureOpen(params.path);
-        const diagnostics = (await getClient(ctx.cwd)).diagnosticsFor(uri);
+        const diagnostics = getClient(ctx.cwd).diagnosticsFor(uri);
         if (!diagnostics.length) return textResult(`No diagnostics for ${params.path}.`);
         return textResult(
           diagnostics

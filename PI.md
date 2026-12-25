@@ -9,7 +9,7 @@ sudo apt install perlnavigator          # the LSP tools need it
 # perlbrew perl with Dist::Zilla, Perl::Critic, Perl::Tidy, NYTProf
 
 # this package
-pi install git:github.com/Troglodyne-Internet-Widgets/perl-slop-plugin@v0.22.0
+pi install git:github.com/Troglodyne-Internet-Widgets/perl-slop-plugin@perl-slop--v0.24.0
 pi update --extensions                   # pick up newer tags
 ```
 
