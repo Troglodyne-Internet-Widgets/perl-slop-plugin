@@ -57,6 +57,30 @@ If the module is in a directory of `@INC` and still does not load, look in the r
 A report from another agent is an observation that you did not make.
 Before you give its conclusion about the environment to the user, run the check that can prove it wrong.
 
+A conclusion about a branch expires when the branch moves.
+A rebase, a merge, or a push by somebody else changes what the base contains,
+so every conclusion drawn from the old base is suspect until you re-test it:
+the version numbers, the layout of files, whether a file is duplicated or
+symlinked, and what the default branch is even called.  Resolve the default
+branch, for example with `git symbolic-ref refs/remotes/origin/HEAD`, and do
+not assume `main`.  Before you say a branch is up to date, fetch and compare
+it with the default branch.  Before you open a pull request, rebase onto the
+default branch and re-run the checks that passed before.  After a rename,
+grep the whole repository for the old name, not only the subtree you edited.
+The copy you missed is the one that still grades, imports, or documents the
+thing under its old name.
+
+Laziness is a virtue in code and a vice in conclusions.
+Structure code with the least work that does the task.
+Reason with the least doubt that the evidence allows.
+The check you skip because it is cheap and you expect it to pass is exactly
+the check that fails, because cheap checks are the ones nobody runs twice.
+When you catch yourself about to write "probably" or "should be", that is
+the signal to run the observation instead.
+The same applies to tests: the first call succeeding says nothing about the
+second call, the edited input, or the failure mode.  Test the path that
+changes state, not only the path that works.
+
 The time of day can also matter.
 Check it, because you do not know it otherwise.
 A user often speaks of the future, for example "I will do X tomorrow".
