@@ -7,23 +7,22 @@
  * so "loaded" here means: a successful read of that SKILL.md, or a /skill:
  * input, since the last compaction.
  *
- * Status: skeleton with the gates wired and working, except the shell
- * lexer. The Perl original's bulk is a quote/heredoc/expansion-aware shell
- * parser (shell_commands()); the detectors below are a deliberately simple
- * approximation (single-quote stripping, no heredoc body parsing). Port
- * shell_commands() faithfully and keep hooks/skill-gates.pl + t/skill-gates.t
- * as the test oracle. Fail-open throughout: any error allows the action,
- * mirroring the Perl hook. PERL_SLOP_GATES=0 disables the extension.
+ * The shell parsing is a port of shell_commands() in ./shell, verified
+ * against the Perl original on a differential corpus; hooks/skill-gates.pl
+ * and t/skill-gates.t remain the test oracle for gate behaviour.
+ * Fail-open throughout: any error allows the action, mirroring the Perl
+ * hook. PERL_SLOP_GATES=0 disables the extension.
  *
  * Skill names in .perl-slop.json may carry a plugin prefix
  * (e.g. "perl-slop:reading-perl", "simple-english:simple-english"); Pi
  * skills are bare names, so prefixes are stripped for lookup.
  */
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { accessSync, existsSync, readFileSync, statSync, X_OK } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { isToolCallEventType, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { bareCommand, bareText, shellCommands, wordsAfter, type Word } from "./shell";
 
 // ------------------------------------------------------------------ config
 
@@ -152,100 +151,259 @@ function changedFiles(root: string): string[] {
 
 // ------------------------------------------------------------- prose check
 
-function proseCheck(root: string, prose: string): Promise<string | undefined> {
+function proseCheck(dir: string, prose: string): Promise<string | undefined> {
+  const root = checkoutRoot(dir);
+  if (!root) return Promise.resolve(undefined);
   const named = loadConfig(root).prose_check;
   if (typeof named !== "string") return Promise.resolve(undefined);
   const check = path.resolve(root, named);
   const about = `The prose check of ${root}, ${named},`;
-  if (!existsSync(check)) {
+  if (!existsSync(check) || !isFileExecutable(check)) {
     return Promise.resolve(`${about} is not an executable file. Ask the user to fix it or take it out of .perl-slop.json. Do not post or commit another way.`);
   }
   return new Promise((resolve) => {
     const child = execFile(check, [], { cwd: root, timeout: PROSE_CHECK_SECONDS * 1000, maxBuffer: 1 << 20 }, (err, stdout, stderr) => {
       const said = `${stdout ?? ""}${stderr ?? ""}`.trim();
       if (!err) return resolve(undefined);
-      resolve(`${about} refused this:\n${said || `it exited ${(err as { code?: number }).code ?? "nonzero"}`}\nTake out what it names, then try again.`);
+      const timedOut = (err as { killed?: boolean }).killed === true;
+      const reason = timedOut
+        ? `it gave no answer in ${PROSE_CHECK_SECONDS} seconds`
+        : said || `it exited ${(err as { code?: number }).code ?? "nonzero"} with no reason`;
+      resolve(`${about} refused this:\n${reason}\nTake out what it names, then try again. If the check is wrong, ask the user. Do not post or commit another way.`);
     });
     child.stdin?.end(prose);
   });
 }
 
-// ---------------------------------------------------------- shell helpers
-// Approximation of the Perl shell_commands() lexer. TODO: port the real
-// lexer; until then single-quoted spans are blanked and heredoc bodies
-// are not specially handled (quoted heredocs are the common safe case).
-
-function stripSingleQuotes(cmd: string): string {
-  return cmd.replace(/'([^'\\]|\\.)*'/g, (m) => " ".repeat(m.length));
-}
-
-// Split a command line into command segments at ;, &, | and newlines, then
-// strip leading wrappers (sudo, env, xargs, setsid, command). A gate fires
-// if any segment's command head matches. TODO: this is a crude stand-in for
-// the Perl shell_commands() lexer (quotes, heredocs, $() nesting).
-function segments(cmd: string): string[] {
-  return stripSingleQuotes(cmd)
-    .split(/[;&|\n]+/)
-    .map((s) => s.trim().replace(/^((?:sudo|env|setsid|command)\s+(?:-\S+\s+)*|xargs\s+(?:-\S+\s+)*)+/, ""))
-    .filter(Boolean);
-}
-const anySegment = (cmd: string, rx: RegExp) => segments(cmd).some((s) => rx.test(s));
-
-const isCommit = (c: string) => anySegment(c, /^git\s+(?:-\S+\s+\S+\s+)*commit(?![\w-])/);
-const isSignal = (c: string) => anySegment(c, /^(?:kill|pkill|killall|pgrep)(?![\w-])/);
-const isCopy = (c: string) =>
-  anySegment(c, /^(?:rsync|dd)(?![\w-])/) ||
-  anySegment(c, /^cp\s+[^\n]*?-[A-Za-z]*[rRa]/) ||
-  anySegment(c, /^scp\s+[^\n]*?-[A-Za-z0-9]*r/) ||
-  anySegment(c, /^tar\s+(?:[A-Za-z]*x[A-Za-z]*\s|[^\n]*?-[A-Za-z]*x)/);
-const isDebugger = (c: string) =>
-  anySegment(c, /^perl[\d.]*\s+(?:-\S+\s+)*?-[wWXcnpastTUl]*d[eE]?(?=\s|$)/) || /\bPERLDB_OPTS=/.test(c);
-const prCreateArgs = (cmd: string): string[] | undefined => {
-  const seg = segments(cmd).find((s) => /^gh\s+pr\s+create(?![\w-])/.test(s));
-  return seg ? seg.replace(/^gh\s+pr\s+create(?![\w-])/, "").trim().split(/\s+/).filter(Boolean) : undefined;
-};
-const isPublish = (c: string) =>
-  anySegment(c, /^gh\s+(?:issue|pr)\s+(?:create|comment|edit|review|close|reopen|merge)/) ||
-  anySegment(c, /^gh\s+(?:release|gist)\s+(?:create|edit)/) ||
-  anySegment(c, /^glab\s+(?:issue|mr)\s+(?:create|note|update|close|reopen|merge)/) ||
-  anySegment(c, /^gh\s+api\b[^\n]*?\s(?:-[fF]|--(?:raw-)?field|--input|-X\s+(?:POST|PATCH|PUT)|--method[=\s]+(?:POST|PATCH|PUT))/);
-
-const PUBLISH_TOOL_RX = /^mcp__\S*(?:create|add|update|edit|post|submit|reply|merge)\S*(?:issue|pull|merge_request|comment|review|discussion|release|note)|^mcp__\S*(?:issue|pull|merge_request|comment|review|discussion|release|note)\S*(?:create|add|update|edit|post|submit|reply|merge)/i;
-
-function writtenPerlFiles(cmd: string, cwd: string): string[] {
-  const bare = stripSingleQuotes(cmd);
-  const files = new Set<string>();
-  for (const m of bare.matchAll(/(?:^|[\s;&|])(?:\d+)?>>?\s*([^\s;&|]+)/g)) files.add(m[1]);
-  for (const m of bare.matchAll(/(?:^|[\s;&|])(?:tee|cp|mv|install|patch)\s+([^\n;&|]+)/g)) {
-    for (const w of m[1].split(/\s+/)) if (PERL_EXT.test(w)) files.add(w);
+function isFileExecutable(file: string): boolean {
+  try {
+    return statSync(file).isFile() && (() => { try { accessSync(file, X_OK); return true; } catch { return false; } })();
+  } catch {
+    return false;
   }
-  if (/(?:^|[\s;&|])sed\s+(?:-\w*\s+)*-\w*i|perl[\d.]*\s+(?:-\w+\s+)*-(?![IMmdDexXCV])\w*i/.test(bare)) {
-    for (const m of bare.matchAll(/\b([^\s;&|]+\.(?:pm|pl|t|psgi))\b/g)) files.add(m[1]);
-  }
-  return [...files].filter((f) => PERL_EXT.test(f)).map((f) => abs(cwd, f));
 }
 
-// Expansion gate: parameters, command/arithmetic substitution, backquotes,
-// and leading loops. Single-quoted text is literal (blanked above).
-// TODO: heredoc-quoted bodies, inner bash -c/eval scripts, ssh remotes.
-function expansionGate(cmd: string): { block: true; reason: string } | undefined {
-  const bare = stripSingleQuotes(cmd);
-  const found = new Set<string>();
-  if (/\$\{/.test(bare)) found.add("${...}");
-  if (/\$\(\(/.test(bare)) found.add("$((...))");
-  else if (/\$\(/.test(bare)) found.add("$(...)");
-  if (/`/.test(bare)) found.add("`...`");
-  if (/\$[A-Za-z0-9_?#@*!$-]/.test(bare)) found.add("a shell parameter");
-  const loop = bare.match(/(?:^|[;&|\n]\s*)(for|while|until|select)(?=\s|$)/);
-  if (loop) found.add(`a ${loop[1]} loop`);
-  if (!found.size) return undefined;
+const PROSE_FILE_FLAGS = new Set(["--body-file", "--file", "--input", "-F"]);
+
+/** The prose a command posts: heredocs, here strings, and the words after
+ *  the prose flags of gh, glab and git (echo and printf pass their words
+ *  through, so all of theirs). File-valued flags read the file instead. */
+function commandProse(command: string, dir: string): string {
+  const prose: string[] = [];
+  for (const simple of shellCommands(command)) {
+    prose.push(...simple.input);
+    const m = bareText(simple.words).match(/^(?:\S*\/)?(gh|glab|git|echo|printf)(?!\S)/);
+    if (!m) continue;
+    const program = m[1];
+    const reads = program !== "echo" && program !== "printf";
+    const words = [...simple.words];
+    while (words.length) {
+      const word = words.shift()!;
+      if (program === "git" && word.text === "-C") { words.shift(); continue; }
+      let file: string | undefined;
+      if (reads && PROSE_FILE_FLAGS.has(word.text)) {
+        const value = words.shift();
+        if (value === undefined) continue;
+        const fromFile = value.text.match(/^[^=\s]+=@(.+)$/s);
+        if (fromFile) file = fromFile[1];
+        else if (value.text.includes("=")) prose.push(value.text);
+        else file = value.text;
+      } else if (reads && /^--(?:body-file|file|input)=(.+)$/s.test(word.text)) {
+        file = word.text.match(/^--(?:body-file|file|input)=(.+)$/s)![1];
+      } else {
+        prose.push(word.text);
+      }
+      if (file === undefined || file === "-") continue;
+      try {
+        prose.push(readFileSync(path.resolve(dir, file), "utf8"));
+      } catch { /* a file that cannot be read is left out */ }
+    }
+  }
+  return prose.join("\n");
+}
+
+/** Every string in a tool input, in key order (for MCP prose checks). */
+function stringsIn(data: unknown): string[] {
+  const out: string[] = [];
+  const todo: unknown[] = [data];
+  while (todo.length) {
+    const item = todo.shift();
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      for (const key of Object.keys(item as Record<string, unknown>).sort()) todo.unshift((item as Record<string, unknown>)[key]);
+    } else if (Array.isArray(item)) {
+      todo.unshift(...item);
+    } else if (typeof item === "string") {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
+// --------------------------------------------------- lexer-based detectors
+// Ported from hooks/skill-gates.pl, on top of ./shell (shell_commands()).
+// Patterns are written as the Perl ones are, with `use re '/aasx'`: no /m,
+// so ^ is the start of the string only; Perl's \z is JS $ (and Perl's $
+// also matches before a trailing newline, JS $ does not).
+
+const COMMAND_START_RX = /(?:^|[;&|(\n]|\bthen\b|\bdo\b)\s*/;
+const ASSIGNMENT_RX = /\w+=\S*/;
+const RUNNER_RX = /(?:sudo|env|xargs|nohup|nice|time|exec|command|timeout\s+\S+)/;
+const KEYWORD_RX = /(?:then|do|else|[\{!])/;
+const WRAPPER_RX = new RegExp(`(?:${RUNNER_RX.source}|${KEYWORD_RX.source})(?:\\s+(?:-\\S+|${ASSIGNMENT_RX.source}))*\\s+`);
+const FIND_EXEC_RX = /\s-(?:exec|execdir|ok|okdir)\s+/;
+const PROGRAM_RX = new RegExp(`(?:^(?:${ASSIGNMENT_RX.source}\\s+)*(?:${WRAPPER_RX.source})*|${FIND_EXEC_RX.source})(?:\\S*/)?`);
+
+const SED_IN_PLACE_RX = /(?:^|\s|\/)sed\s+(?:-\w*\s+)*-\w*i/;
+const PERL_IN_PLACE_RX = /(?:^|\s|\/)perl[\d.]*\s+(?:-\w+\s+)*-(?![IMmdDexXCV])\w*i/;
+const WRITING_PROGRAM_RX = new RegExp(`${PROGRAM_RX.source}(?:python[\d.]*|tee|cp|mv|install|patch)(?![\w.-])`);
+const WRITES_RX = new RegExp(`${SED_IN_PLACE_RX.source}|${PERL_IN_PLACE_RX.source}|${WRITING_PROGRAM_RX.source}`);
+
+const GH_VERB_RX = /(?:create|comment|edit|review|close|reopen|merge)/;
+const GLAB_VERB_RX = /(?:create|note|update|close|reopen|merge)/;
+const WRITE_METHOD_RX = /(?:POST|PATCH|PUT)/;
+const API_SEND_FLAG_RX = new RegExp(`(?:-[fF]|--(?:raw-)?field|--input|-X\\s*${WRITE_METHOD_RX.source}|--method[=\s]+${WRITE_METHOD_RX.source})`);
+const GH_POST_RX = new RegExp(`(?:gh\\s+(?:issue|pr)\\s+${GH_VERB_RX.source}|gh\\s+(?:release|gist)\\s+(?:create|edit)|glab\\s+(?:issue|mr)\\s+${GLAB_VERB_RX.source})(?![\w-])`);
+const GH_API_SEND_RX = new RegExp(`gh\\s+api\\b[^;&|\n]*?\\s(?:${API_SEND_FLAG_RX.source})(?![\w-])`);
+const PUBLISH_RX = new RegExp(`${COMMAND_START_RX.source}${GH_POST_RX.source}|${COMMAND_START_RX.source}${GH_API_SEND_RX.source}`);
+
+const SUDO_RX = /sudo\s+(?:-\S+\s+)*/;
+const XARGS_RX = /xargs\s+(?:-\S+\s+)*/;
+const SIGNAL_RX = new RegExp(`${COMMAND_START_RX.source}(?:${SUDO_RX.source})?(?:${XARGS_RX.source})?(?:kill|pkill|killall|pgrep)(?![\w-])`);
+
+const WORDS_BEFORE_FLAG_RX = /(?:[^;&|\n]*?\s)?/;
+const CP_TREE_FLAG_RX = /-(?:[A-Za-z]*[rRa])|--(?:recursive|archive)(?![\w-])/;
+const TAR_EXTRACT_FLAG_RX = /-(?:[A-Za-z]*x)|--(?:extract|get)(?![\w-])/;
+const COPY_RX = new RegExp(
+  `${COMMAND_START_RX.source}(?:${SUDO_RX.source})?(?:${XARGS_RX.source})?(?:(?:rsync|dd)(?![\\w-])` +
+    `|cp\\s+${WORDS_BEFORE_FLAG_RX.source}(?:${CP_TREE_FLAG_RX.source})` +
+    `|scp\\s+${WORDS_BEFORE_FLAG_RX.source}-[A-Za-z0-9]*r` +
+    `|tar\\s+(?:[A-Za-z]*x[A-Za-z]*\\s|${WORDS_BEFORE_FLAG_RX.source}(?:${TAR_EXTRACT_FLAG_RX.source})))`,
+);
+
+const DEBUG_WRAPPER_RX = /(?:sudo|setsid|timeout\s+\S+|env)/;
+const PERL_PROGRAM_RX = /(?:\S*\/)?perl[\d.]*/;
+const PERL_DEBUG_RX = new RegExp(`${PERL_PROGRAM_RX.source}\\s+(?:[^\\s;&|]+\\s+)*?-[wWXcnpastTUl]*d[eE]?(?=\\s|$)`);
+const DEBUGGER_RX = new RegExp(`${COMMAND_START_RX.source}(?:${ASSIGNMENT_RX.source}\\s+)*(?:${DEBUG_WRAPPER_RX.source}\\s+)*${PERL_DEBUG_RX.source}|\\bPERLDB_OPTS=`);
+
+const LOOP_RX = /^(?:(?:then|do|else|elif|time|[\{!])\s+)*(for|while|until|select)(?=\s|$)/;
+const INNER_SHELL_RX = new RegExp(`${PROGRAM_RX.source}(?:ba|da|[kz])?sh\\s+(?:-\\S+\\s+)*?-[A-Za-z]*c(?=\\s|$)`);
+const EVAL_RX = new RegExp(`${PROGRAM_RX.source}eval(?=\\s|$)`);
+const PR_CREATE_RX = new RegExp(`${COMMAND_START_RX.source}gh\\s+pr\\s+create(?![\\w-])`);
+const ASSIGNEE_RX = /(?<!\S)(?:--assignee(?:=|\s+|$)|-a\s*)(\S*)/g;
+
+const COMMIT_RX = new RegExp(`${COMMAND_START_RX.source}git\\s+(?:-\\S+\\s+\\S+\\s+)*commit(?![\\w-])`);
+const isCommit = (command: string) => COMMIT_RX.test(bareCommand(command));
+const isSignal = (command: string) => SIGNAL_RX.test(bareCommand(command));
+const isCopy = (command: string) => COPY_RX.test(bareCommand(command));
+const isDebugger = (command: string) => DEBUGGER_RX.test(bareCommand(command));
+const isPublish = (command: string) => PUBLISH_RX.test(bareCommand(command));
+
+/** The directory a command runs its git in: the one after `git -C`, or the
+ *  last `cd` that starts a command, or the cwd. */
+function commandDir(command: string, cwd: string): string {
+  let gitDir: Word | undefined;
+  let cdDir: Word | undefined;
+  for (const simple of shellCommands(command)) {
+    gitDir ??= wordsAfter(simple.words, /\bgit\s+-C(?!\S)/)?.[0];
+    const after = wordsAfter(simple.words, new RegExp(`${COMMAND_START_RX.source}cd(?!\S)`));
+    if (after && after.length) cdDir = after[0];
+  }
+  const named = gitDir ?? cdDir;
+  if (!named) return cwd;
+  let dir = named.text;
+  if (named.bare.startsWith("~") && process.env.HOME) dir = dir.replace(/^~(?=\/|$)/, process.env.HOME);
+  return path.isAbsolute(dir) ? dir : path.resolve(cwd, dir);
+}
+
+function innerScript(words: Word[]): string | undefined {
+  const after = wordsAfter(words, INNER_SHELL_RX);
+  if (after) return after[0]?.text;
+  const evalAfter = wordsAfter(words, EVAL_RX);
+  return evalAfter ? evalAfter.map((w) => w.text).join(" ") : undefined;
+}
+
+/** What a Bash command expands or loops over, once each, in order —
+ *  including the script of bash -c, sh -c and eval. */
+function commandExpansions(command: string): string[] {
+  const names: string[] = [];
+  const scripts = [command];
+  while (scripts.length) {
+    const script = scripts.shift()!;
+    for (const simple of shellCommands(script)) {
+      names.push(...simple.expansions);
+      const loop = bareText(simple.words).match(LOOP_RX);
+      if (loop) names.push(`${loop[1] === "until" ? "an" : "a"} ${loop[1]} loop`);
+      const inner = innerScript(simple.words);
+      if (inner !== undefined) scripts.push(inner);
+    }
+  }
+  return [...new Set(names)];
+}
+
+function expansionGate(command: string) {
+  const found = commandExpansions(command);
+  if (!found.length) return;
   return deny(
-    `This command has ${list([...found])}. Do not put shell variables, command substitutions or loops in a bash call: ` +
-      `an empty or unset value changes what runs (rm -rf "$dir/" becomes rm -rf /). Write each path and value out literally, ` +
-      `unroll a loop into one command per item, or write a short script to a scratch directory and run that file. ` +
+    `This command has ${list(found)}.  Do not put shell variables, command substitutions or loops in a Bash call. ` +
+      `A value that is empty or unset when it runs changes what the command does, as rm -rf "$dir/" becomes rm -rf / when $dir is empty. ` +
+      `Write each path and value out literally. Read the output of one command, then write the value into the next. ` +
+      `Unroll a loop into one command for each item, in one call or in several. ` +
+      `If the command needs logic, write a short script to your scratch directory, with the values in it, and run that file. ` +
       `A $ in single quotes, as in awk '{print $2}', is literal and allowed.`,
   );
 }
+
+/** The Perl files a Bash command writes, relative to `dir`: the file of
+ *  each writing redirection, and each Perl file named by a command that
+ *  writes, in its words or in what it reads. */
+function writtenPerlFiles(command: string, dir: string): string[] {
+  const named: string[] = [];
+  for (const simple of shellCommands(command)) {
+    named.push(...simple.writes);
+    if (!WRITES_RX.test(bareText(simple.words))) continue;
+    named.push(...simple.words.map((w) => w.text), ...simple.input);
+  }
+  const seen = new Set<string>();
+  const files: string[] = [];
+  for (const text of named) {
+    for (const m of text.matchAll(/(?:[\w.~/-]+\/)?[\w.-]+[.](?:pm|pl|t|psgi)\b/g)) {
+      if (!seen.has(m[0])) { seen.add(m[0]); files.push(m[0]); }
+    }
+  }
+  return files.map((f) => (path.isAbsolute(f) ? f : path.resolve(dir, f)));
+}
+
+/** The arguments of the first `gh pr create` in a command, with a NUL for
+ *  each blank in a word, so a quoted word stays one word and a flag inside
+ *  a title does not start one. */
+function prCreateArgs(command: string): string | undefined {
+  for (const simple of shellCommands(command)) {
+    const args = wordsAfter(simple.words, PR_CREATE_RX);
+    if (args) return args.map((w) => w.text.replace(/\s/g, "\0")).join(" ");
+  }
+  return undefined;
+}
+
+function isUnassignedPr(command: string): boolean {
+  const args = prCreateArgs(command);
+  if (args === undefined) return false;
+  const assignees: string[] = [];
+  for (const m of args.matchAll(ASSIGNEE_RX)) assignees.push(...m[1].split(","));
+  const wanted = process.env.PERL_SLOP_ASSIGNEE ?? "";
+  if (!wanted) return assignees.length === 0;
+  return !assignees.some((a) => a.toLowerCase() === wanted.toLowerCase());
+}
+
+const READ_PROGRAM_RX = /(?:grep|rg|ag|cat|head|tail|ls|find|perldoc|sed\s+-n)/;
+const GIT_READ_RX = /(?:git\s+(?:-C\s+\S+\s+)?(?:grep|log|show|blame|diff|status))/;
+const READ_COMMAND_RX = new RegExp(`^\\s*(?:cd\\s+\\S+\\s*&&\\s*)?(?:${READ_PROGRAM_RX.source}|${GIT_READ_RX.source})(?![\\w-])`);
+
+// An MCP tool that posts, such as mcp__github__add_issue_comment. Read-only
+// tools are left out. A tool name has no newline, so \S keeps the pattern
+// from crossing one (Perl's \N).
+const PUBLISH_VERB_RX = /(?:create|add|update|edit|post|submit|reply|merge)/;
+const PUBLISH_NOUN_RX = /(?:issue|pull|merge_request|comment|review|discussion|release|note)/;
+const PUBLISH_TOOL_RX = new RegExp(`^mcp__\\S*(?:${PUBLISH_VERB_RX.source}\\S*${PUBLISH_NOUN_RX.source}|${PUBLISH_NOUN_RX.source}\\S*${PUBLISH_VERB_RX.source})`, "i");
 
 // ------------------------------------------------------------------ gates
 
@@ -268,8 +426,8 @@ function editGate(cwd: string, files: { path: string; content?: string }[]) {
   );
 }
 
-function commitGate(cwd: string) {
-  const root = checkoutRoot(cwd);
+function commitGate(dir: string) {
+  const root = checkoutRoot(dir);
   if (!root) return;
   const changed = changedFiles(root);
   const needed = new Set<string>(BASE.prose);
@@ -291,18 +449,6 @@ function assigneeGate() {
       ? `Pass --assignee ${wanted} to gh pr create, then run it again. PERL_SLOP_ASSIGNEE names the account that reviews these pull requests.`
       : "Pass --assignee @me to gh pr create, then run it again. @me is the account that gh runs as, so the pull request reaches the inbox of the user.",
   );
-}
-
-function isUnassignedPr(args: string[]): boolean {
-  const wanted = process.env.PERL_SLOP_ASSIGNEE ?? "";
-  const assignees: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (a === "--assignee" && args[i + 1]) assignees.push(...args[++i].split(","));
-    else if (a.startsWith("--assignee=")) assignees.push(...a.slice("--assignee=".length).split(","));
-    else if (a === "-a" && args[i + 1]) assignees.push(...args[++i].split(","));
-  }
-  return wanted ? !assignees.some((a) => a.toLowerCase() === wanted.toLowerCase()) : assignees.length === 0;
 }
 
 // Prompt reminders (Claude's UserPromptSubmit). Injected via
@@ -390,35 +536,39 @@ export default function (pi: ExtensionAPI) {
 
     if (isToolCallEventType("bash", event)) {
       const command = event.input.command;
+      const dir = commandDir(command, ctx.cwd);
       if (isCommit(command)) {
-        const blocked = commitGate(ctx.cwd);
+        const blocked = commitGate(dir);
         if (blocked) return blocked;
-        const reason = await proseCheck(checkoutRoot(ctx.cwd) ?? ctx.cwd, command);
+        const reason = await proseCheck(dir, commandProse(command, dir));
         if (reason) return deny(reason);
       }
       if (isSignal(command)) return loadGate(["killing-processes"], "a command that signals a process or picks processes by pattern", "run it again");
       if (isCopy(command)) return loadGate(["copying-files"], "measure the copy and the free space, and run it again", "run it again");
       if (isDebugger(command)) return loadGate(["debugging-perl"], "a run of the perl debugger", "try it again");
-      const prArgs = prCreateArgs(command);
-      if (prArgs) {
+      if (prCreateArgs(command) !== undefined) {
         const blocked = loadGate(["pull-requests"], "a pull request", "run it again");
         if (blocked) return blocked;
-        if (isUnassignedPr(prArgs)) return assigneeGate();
       }
       if (isPublish(command)) {
         const blocked = loadGate([...BASE.prose], "a post to an issue, a pull request, a review, a release or a gist", "post again");
         if (blocked) return blocked;
-        const reason = await proseCheck(checkoutRoot(ctx.cwd) ?? ctx.cwd, command);
+        const reason = await proseCheck(dir, commandProse(command, dir));
         if (reason) return deny(reason);
+        if (isUnassignedPr(command)) return assigneeGate();
+        return;
       }
-      const perlFiles = writtenPerlFiles(command, ctx.cwd);
+      const perlFiles = writtenPerlFiles(command, dir);
       if (perlFiles.length) return editGate(ctx.cwd, perlFiles.map((p) => ({ path: p })));
       return expansionGate(command);
     }
 
     // MCP publish tools (mcp__<server>__<verb>…<noun>).
     if (/^mcp__/.test(event.toolName) && PUBLISH_TOOL_RX.test(event.toolName)) {
-      return loadGate([...BASE.prose], "a post to an issue, a pull request, a review, a release or a gist", "post again");
+      const blocked = loadGate([...BASE.prose], "a post to an issue, a pull request, a review, a release or a gist", "post again");
+      if (blocked) return blocked;
+      const reason = await proseCheck(ctx.cwd, stringsIn(event.input).join("\n"));
+      if (reason) return deny(reason);
     }
     return;
   });
@@ -440,9 +590,7 @@ export default function (pi: ExtensionAPI) {
     const isRead =
       ["read", "grep", "find", "ls"].includes(event.toolName) ||
       (event.toolName === "bash" &&
-        /^\s*(?:cd\s+\S+\s*&&\s*)?(?:grep|rg|ag|cat|head|tail|ls|find|perldoc|sed\s+-n|git\s+(?:-C\s+\S+\s+)?(?:grep|log|show|blame|diff|status))\b/.test(
-          String(input.command ?? ""),
-        ));
+        READ_COMMAND_RX.test(bareCommand(String(input.command ?? ""))));
     if (!isRead || readsThisTurn >= READS_BEFORE_NUDGE || isLoaded("debugging-perl")) return;
     readsThisTurn++;
     if (readsThisTurn < READS_BEFORE_NUDGE) return;
