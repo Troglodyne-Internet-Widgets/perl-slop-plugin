@@ -41,4 +41,6 @@ for my $cmd (@$corpus) {
     }
     push @out, { cmd => $cmd, commands => \@cmds };
 }
+# Corpus cases include wide characters (U+2028, NBSP); encode as UTF-8.
+binmode STDOUT, ':encoding(UTF-8)';
 print JSON::PP->new->canonical(1)->encode(\@out), "\n";

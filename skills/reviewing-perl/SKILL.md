@@ -22,7 +22,7 @@ to justify.
 Don't get into a loop executing this skill.
 
 If the diff changed code you did not write, check it against
-[perl-slop:reading-perl](../reading-perl/reading-perl.md) as well: the question
+[perl-slop:reading-perl](../reading-perl/SKILL.md) as well: the question
 there is whether you understood what you were changing before you changed it.
 
 ## Don't repeat yourself
@@ -40,7 +40,7 @@ there is whether you understood what you were changing before you changed it.
   sub duplicating one that already existed and was not touched is invisible
   here, however carefully you read. That check belongs before the code was
   written -- see *Before you add, look for what already does it* in
-  [perl-slop:reading-perl](../reading-perl/reading-perl.md). If you skipped it,
+  [perl-slop:reading-perl](../reading-perl/SKILL.md). If you skipped it,
   do it now, and do it the way the next section says rather than the way that
   feels sufficient.
 
@@ -267,7 +267,7 @@ spends some of it, so each one has to earn its place.
 
   Where `weaver.ini` has `[Blurbs]`, a new sub gets a blurb, the comment block
   directly above it, and no `=head2`. See *weaver.ini* in
-  [perl-slop:packaging-perl](../packaging-perl/packaging-perl.md).
+  [perl-slop:packaging-perl](../packaging-perl/SKILL.md).
 - **Reread your own prose as a stranger.** Fresh from writing the change, you
   cannot tell what is obvious from what merely feels obvious to you today. Ask of
   each comment: would this still be worth reading a year from now, by somebody
@@ -348,11 +348,11 @@ spends some of it, so each one has to earn its place.
 
 - Every behavior the patchset added or changed has a test.  A removal is not a
   change for this purpose: see the passage on removed code in
-  [perl-slop:testing-perl](../testing-perl/testing-perl.md).
+  [perl-slop:testing-perl](../testing-perl/SKILL.md).
 - If you moved a sub between packages, its tests moved with it.
 - Coverage per file is no worse than it was before the patchset.
 - Consult the relevant testing skills available to you; see
-  [perl-slop:testing-perl](../testing-perl/testing-perl.md).
+  [perl-slop:testing-perl](../testing-perl/SKILL.md).
 
 ## Finally
 

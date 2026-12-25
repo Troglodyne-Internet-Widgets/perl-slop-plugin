@@ -660,7 +660,7 @@ because `[AutoPrereqs]` also read the `use` line.
 tests -- compile, POD syntax, POD coverage, kwalitee, unused variables -- but
 none of them test what your code does. `dzil test` passing on a distribution
 with an empty `t/` means the packaging is fine and says nothing else. See
-[perl-slop:testing-perl](../testing-perl/testing-perl.md).
+[perl-slop:testing-perl](../testing-perl/SKILL.md).
 
 **Prose in `=head1 SEE ALSO`.** `[SeeAlso]` in `weaver.ini` rebuilds that
 section as a list, with one item for each line. It wraps an item in

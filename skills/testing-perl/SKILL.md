@@ -164,7 +164,7 @@ If the runtime of a test increases by 3 standard deviations versus what it previ
 
 `prove -MDevel::NYTProf -lmv $testfile && nytprofhtml` will produce the profiling information you need to read in `nytprof/`
 
-See the [perl-slop:profiling-perl](../profiling-perl/profiling-perl.md) skill for more details.
+See the [perl-slop:profiling-perl](../profiling-perl/SKILL.md) skill for more details.
 
 # Nature of fake data
 

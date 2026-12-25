@@ -155,6 +155,6 @@ The test asks the same subs, in the same order, that the program did.  Then
 say in the commit message what you ran and what it printed: the breakpoint,
 the watch, and the line that it stopped at.
 
-See [perl-slop:testing-perl](../testing-perl/testing-perl.md) for the test, and
-[perl-slop:reading-perl](../reading-perl/reading-perl.md) for the history of
+See [perl-slop:testing-perl](../testing-perl/SKILL.md) for the test, and
+[perl-slop:reading-perl](../reading-perl/SKILL.md) for the history of
 the line that you found.

@@ -127,5 +127,5 @@ depends on which kind it is:
   constant is load-bearing -- goes in a comment, because blame is a thing people
   reach for after they are already confused.
 
-See [perl-slop:reviewing-perl](../reviewing-perl/reviewing-perl.md) for where
+See [perl-slop:reviewing-perl](../reviewing-perl/SKILL.md) for where
 the line between those two falls.

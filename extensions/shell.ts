@@ -202,15 +202,16 @@ function escapeRegExp(s: string): string {
 
 // Token regexes, in the Perl original's order. Sticky (/y) so each match
 // is anchored at parse.pos, like Perl's \G.
-const SHELL_TOKEN_RX = /(?:\\\n|\\.|['"`]|\$\(|<\(|>\()|(?:&>>?|>>|>[|&]|<<<|<<-?|<[&>]|[<>])|(?:&&|\|\||;;|\|&|[;&|\n])|[()]|[ \t]+|[^\s\\'"`$<>&|;()]+|./y;
-const QUOTED_TOKEN_RX = /(?:\\[\\"\$`\n]|["`]|\$\(|[^\\"\$`]+|.)/y;
+const SHELL_TOKEN_RX = /(?:\\\n|\\.|['"`]|\$\(|<\(|>\()|(?:&>>?|>>|>[|&]|<<<|<<-?|<[&>]|[<>])|(?:&&|\|\||;;|\|&|[;&|\n])|[()]|[ \t]+|[^ \t\n\r\f\v\\'"`$<>&|;()]+|./ys;
+const QUOTED_TOKEN_RX = /(?:\\[\\"\$`\n]|["`]|\$\(|[^\\"\$`]+|.)/ys;
 
 const isEscape = (token: string) => token.length === 2 && token[0] === "\\";
 
 function shellToken(parse: Parse) {
   SHELL_TOKEN_RX.lastIndex = parse.pos;
   const m = SHELL_TOKEN_RX.exec(parse.text);
-  if (!m) return; // cannot fail: the last branch takes any character
+  if (!m) { parse.pos++; return; } // cannot fail with /s: the last
+  // branch takes any character.  Advance anyway, so the loop ends.
   const token = m[0];
   parse.pos = SHELL_TOKEN_RX.lastIndex;
 
@@ -282,7 +283,7 @@ function shellToken(parse: Parse) {
 function shellQuotedToken(parse: Parse) {
   QUOTED_TOKEN_RX.lastIndex = parse.pos;
   const m = QUOTED_TOKEN_RX.exec(parse.text);
-  if (!m) return;
+  if (!m) { parse.pos++; return; } // see shellToken: never stall
   const token = m[0];
   parse.pos = QUOTED_TOKEN_RX.lastIndex;
 
