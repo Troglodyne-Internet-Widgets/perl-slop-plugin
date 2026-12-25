@@ -28,6 +28,25 @@ checkout without copying it. Edit, then run `/reload`.
 `PERL_SLOP_GATES=0` disables the gates. `PERL_SLOP_ASSIGNEE` names the
 required `gh pr create --assignee` value (default `@me`).
 
+## Editing files in Pi
+
+The edit tool takes `oldText` and `newText` as parameters. The
+parameter layer unescapes backslashes the way JSON does. Double each
+literal backslash exactly once in the parameter. Over-doubling or
+under-doubling fails the match. The `write` tool preserves bytes
+without this step.
+
+Rendered tool output inserts a space after `<<<` that the file does
+not contain. Do not copy rendered text that contains `<<<` into an
+edit. The bytes are the fact, not the rendering. If an edit fails to
+match, check the bytes first with `od` or `grep -F`. Re-typing the
+same rendered text repeats the failure.
+
+Keep edits short and single-purpose on regex-heavy lines. For a
+change full of backslashes, write a small script and run it. The
+`write` tool writes the script byte for byte, and the run either
+succeeds or fails on the real file.
+
 ## Notes
 
 - Pi skill names are bare (no `perl-slop:` prefix). `.perl-slop.json`
@@ -37,7 +56,7 @@ required `gh pr create --assignee` value (default `@me`).
   (or `/skill:<name>` is submitted), reset on compaction.
 - `hooks/skill-gates.pl` and `t/skill-gates.t` remain the test oracle for
   the TypeScript port. The shell lexer in the extension is a faithful port
-  of `shell_commands()`, verified against the Perl original on a 109-case
+  of `shell_commands()`, verified against the Perl original on a 116-case
   differential corpus.
 - The Perlnavigator client answers `workspace/configuration` itself, so
   the perlbrew perl, the `.perlcriticrc`/`.perltidyrc` profiles and the
