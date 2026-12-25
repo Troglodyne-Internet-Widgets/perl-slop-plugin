@@ -6,6 +6,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { piPaths, repoRoot } from "./lib.mjs";
 
+// LSP_NO_SERVER=1 runs only the missing-binary path: PATH is emptied before
+// the extension loads, so session_start warns and every tool reports the
+// spawn failure instead of hanging.  t/pi-gates.t runs both modes.
+
 const { createJiti } = await import(piPaths().jiti);
 
 const handlers = {};
@@ -20,6 +24,7 @@ const ctx = {
   ui: { notify: (m, k) => console.log(`  notify[${k}]: ${m}`) },
 };
 
+if (process.env.LSP_NO_SERVER) process.env.PATH = mkdtempSync(path.join(tmpdir(), "perl-slop-empty-path-"));
 const jiti = createJiti(import.meta.url, {
   alias: {
     typebox: piPaths().typebox,
@@ -30,6 +35,18 @@ const ext = await jiti.import(`${repoRoot()}/extensions/perlnavigator.ts`);
 ext.default(pi);
 console.log("tools:", Object.keys(tools).sort().join(", "));
 await handlers.session_start({}, ctx);
+
+if (process.env.LSP_NO_SERVER) {
+  await handlers.session_start({}, ctx);
+  let fails = 0;
+  const out = await tools.perl_diagnostics.execute("t1", { path: "/tmp/whatever.pm" }, undefined, undefined, ctx);
+  const text = out.content.map((c) => c.text).join("\n");
+  const ok = /failed/.test(text);
+  console.log(`${ok ? "PASS" : "FAIL"} diagnostics reports the missing server :: ${text.slice(0, 120)}`);
+  if (!ok) fails++;
+  console.log(fails ? `\n${fails} FAILURES` : "\nall checks passed");
+  process.exit(fails ? 1 : 0);
+}
 
 const scratch = mkdtempSync(path.join(tmpdir(), "perl-slop-lsp-"));
 const sample = path.join(scratch, "sample.pm");
@@ -58,6 +75,11 @@ check("symbols", await callTool("perl_symbols", { path: sample }), "greet");
 check("completion", await callTool("perl_completion", { path: sample, line: 4, character: 12 }), "$name");
 const formatted = await callTool("perl_format", { path: untidy });
 check("format indents", formatted, "    my $name = shift;");
+// The server answers null where there is nothing to show; the tools say so.
+check("definition on a blank line", await callTool("perl_definition", { path: sample, line: 2, character: 0 }), "No definition");
+check("hover on a blank line", await callTool("perl_hover", { path: sample, line: 2, character: 0 }), "No hover information");
+// A file that does not exist is reported, not thrown past the harness.
+check("diagnostics on a missing file", await callTool("perl_diagnostics", { path: path.join(scratch, "no-such.pm") }), "failed");
 
 await handlers.session_shutdown({}, ctx);
 console.log(fails ? `\n${fails} FAILURES` : "\nall checks passed");

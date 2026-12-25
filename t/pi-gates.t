@@ -95,11 +95,19 @@ sub slurp_json {
 subtest 'the gates block what the Perl hook blocks' => sub {
     my ( $exit, $text ) = run( undef, $NODE, "$PI/gates-test.mjs" );
     is( $exit, 0, 'the main gate checks pass' ) or diag $text;
+    like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
 };
 
 subtest 'the lexer-specific gates' => sub {
     my ( $exit, $text ) = run( 'EXTRA_ONLY=1', $NODE, "$PI/gates-test.mjs" );
     is( $exit, 0, 'the lexer-specific gate checks pass' ) or diag $text;
+    like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
+};
+
+subtest 'PERL_SLOP_GATES=0 turns the gates extension off' => sub {
+    my ( $exit, $text ) = run( 'DISABLED_ONLY=1', $NODE, "$PI/gates-test.mjs" );
+    is( $exit, 0, 'the disabled-extension check passes' ) or diag $text;
+    like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
 };
 
 subtest 'the TypeScript shell lexer agrees with shell_commands()' => sub {
@@ -113,11 +121,24 @@ subtest 'the TypeScript shell lexer agrees with shell_commands()' => sub {
     is_deeply( slurp_json("$scratch/ts.json"), slurp_json("$scratch/perl.json"), 'identical words, writes, input and expansions for every corpus case' );
 };
 
+subtest 'the Perlnavigator client reports a missing server' => sub {
+    my ( $exit, $text ) = run( 'LSP_NO_SERVER=1', $NODE, "$PI/lsp-test.mjs" );
+    is( $exit, 0, 'the missing-server check passes' ) or diag $text;
+    like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
+};
+
+subtest 'the Perlnavigator client answers configuration from the workspace' => sub {
+    my ( $exit, $text ) = run( undef, $NODE, "$PI/lsp-settings-test.mjs" );
+    is( $exit, 0, 'the configuration-answer checks pass' ) or diag $text;
+    like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
+};
+
 SKIP: {
     skip 'perlnavigator is not installed', 1 unless first_on_path('perlnavigator');
     subtest 'the Perlnavigator tools answer against the real server' => sub {
         my ( $exit, $text ) = run( undef, $NODE, "$PI/lsp-test.mjs" );
         is( $exit, 0, 'the LSP tool checks pass' ) or diag $text;
+        like( $text, qr/all\ checks\ passed/, 'the harness reports all checks passed' );
     };
 }
 
