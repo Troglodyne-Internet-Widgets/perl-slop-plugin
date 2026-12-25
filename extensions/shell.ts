@@ -94,7 +94,7 @@ function shellEndWord(parse: Parse) {
   const simple = parse.simple;
   if (op === undefined) {
     simple.words.push(word);
-  } else if (WRITE_REDIRECT_RX.test(op) || (op === "&>" && !DESCRIPTOR_RX.test(word.text))) {
+  } else if (WRITE_REDIRECT_RX.test(op) || (op === ">&" && !DESCRIPTOR_RX.test(word.text))) {
     simple.writes.push(word.text);
   } else if (/^<<-?$/.test(op) && HEREDOC_END_RX.test(word.text)) {
     parse.heredocs.push({ reader: simple, end: word.text, expands: word.bare === word.text });
