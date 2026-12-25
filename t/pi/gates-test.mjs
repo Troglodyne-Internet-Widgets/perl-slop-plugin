@@ -100,7 +100,7 @@ check("bash plain ls", await call("bash", { command: "ls -la" }), false);
 check("bash single-quoted $2", await call("bash", { command: "awk '{print $2}' file" }), false);
 check("bash pkill", await call("bash", { command: "pkill -f foo" }), true, "killing-processes");
 check("bash cp -r", await call("bash", { command: "cp -r a b" }), true, "copying-files");
-check("bash gh pr create, no assignee", await call("bash", { command: "gh pr create --title x" }), true, "pull-requests");
+check("bash gh pr create, no assignee", await call("bash", { command: "gh pr create --title x" }), true, "keeping-history-linear");
 check("bash perl -d", await call("bash", { command: "perl -d foo.pl" }), true, "debugging-perl");
 check("bash redirect to .pm", await call("bash", { command: "cat > /tmp/y.pm" }), true, "reading-perl");
 
@@ -153,6 +153,43 @@ handlers.session_compact({}, ctx);
 await commands["perl-slop-status"].handler("", ctx);
 console.log(`${notices.at(-1)?.includes("No perl-slop skills loaded yet") ? "PASS" : "FAIL"} status is empty after compaction`);
 if (!notices.at(-1)?.includes("No perl-slop skills loaded yet")) fails++;
+
+// Commands that shape history wait for keeping-history-linear (mirrors
+// t/skill-gates.t).
+reset();
+for (const cmd of [
+  "git rebase origin/master",
+  "git rebase -i origin/master",
+  "git merge bogus-branch",
+  "git pull",
+  "git cherry-pick 1a2b3c4",
+  "git revert 1a2b3c4",
+  "git push --force-with-lease=bogus:1a2b3c4 origin bogus",
+  "git push --force origin bogus",
+  "git push -uf origin bogus",
+  "git push origin +bogus",
+  "git -C /bogus rebase origin/master",
+  "git -c core.editor=true rebase --continue",
+  "cd /bogus && git pull --rebase",
+  "echo hi\ngit merge bogus",
+  "gh pr merge 12 --rebase",
+]) check(`history gate refuses: ${cmd}`, await call("bash", { command: cmd }), true, "keeping-history-linear");
+await skillRead("hist", "keeping-history-linear");
+check("history gate allows git rebase once loaded", await call("bash", { command: "git rebase origin/master" }), false);
+check("history gate allows gh pr merge once loaded", await call("bash", { command: "gh pr merge 12 --rebase" }), false);
+reset();
+for (const cmd of [
+  "git push origin bogus",
+  "git push -u origin bogus",
+  "git fetch origin",
+  "git log --merges",
+  "git merge-base HEAD origin/master",
+  "git rebase-bogus",
+  "git commit-tree HEAD^{tree}",
+  "git log --grep='git rebase'",
+  "cat <<EOF\ngit rebase x\nEOF",
+  "gh pr view 12",
+]) check(`history gate allows: ${cmd}`, await call("bash", { command: cmd }), false);
 
 // MCP publish tools go through the prose gate.
 reset();

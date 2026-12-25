@@ -32,6 +32,7 @@ const BASE = {
   prose: ["information-security", "situational-awareness"],
   signal: ["killing-processes"],
   copy: ["copying-files"],
+  history: ["keeping-history-linear"],
   pr: ["pull-requests"],
   debug: ["debugging-perl"],
 } as const;
@@ -298,6 +299,23 @@ const isCopy = (command: string) => COPY_RX.test(bareCommand(command));
 const isDebugger = (command: string) => DEBUGGER_RX.test(bareCommand(command));
 const isPublish = (command: string) => PUBLISH_RX.test(bareCommand(command));
 
+// A Bash command that shapes the history of a branch: one that joins, moves
+// or undoes commits, a push that replaces what the remote has, and the
+// opening and merging of a pull request.  The switches of git, such as -C
+// dir, can come before its command.  A force push is -f in a cluster,
+// --force and its two safer forms, or a refspec that starts with +.
+const GIT_PROGRAM_RX = /git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+/;
+const FORCE_PUSH_RX = new RegExp(
+  `push\\s+${WORDS_BEFORE_FLAG_RX.source}(?:-[A-Za-z]*f(?![\\w-])|--force(?:-with-lease|-if-includes)?(?![\\w-])|\\+\\S)`,
+);
+// The group around the whole alternation matters: interpolating .source
+// does not add the grouping Perl's qr{} interpolation gives for free.
+const HISTORY_GIT_RX = new RegExp(`(?:(?:rebase|merge|pull|cherry-pick|revert)(?![\\w-])|${FORCE_PUSH_RX.source})`);
+const HISTORY_RX = new RegExp(
+  `${COMMAND_START_RX.source}(?:${SUDO_RX.source})?(?:${GIT_PROGRAM_RX.source}${HISTORY_GIT_RX.source}|gh\\s+pr\\s+(?:create|merge)(?![\\w-]))`,
+);
+const isHistory = (command: string) => HISTORY_RX.test(bareCommand(command));
+
 /** The directory a command runs its git in: the one after `git -C`, or the
  *  last `cd` that starts a command, or the cwd. */
 function commandDir(command: string, cwd: string): string {
@@ -546,6 +564,7 @@ export default function (pi: ExtensionAPI) {
       if (isSignal(command)) return loadGate(["killing-processes"], "a command that signals a process or picks processes by pattern", "run it again");
       if (isCopy(command)) return loadGate(["copying-files"], "measure the copy and the free space, and run it again", "run it again");
       if (isDebugger(command)) return loadGate(["debugging-perl"], "a run of the perl debugger", "try it again");
+      if (isHistory(command)) return loadGate(BASE.history, "a command that shapes the history of a branch, or opens or merges a pull request", "run it again");
       if (prCreateArgs(command) !== undefined) {
         const blocked = loadGate(["pull-requests"], "a pull request", "run it again");
         if (blocked) return blocked;
