@@ -6,26 +6,14 @@ description: The build, agent harness and tools of every troglodyne distribution
 variables:
   VERSION: '0.001'
 checks:
-  # Before ClaudeMd and ClaudeSettings, which run after it by name.  ClaudeMd
-  # only reads its file, and ClaudeSettings would write settings that name no
-  # marketplace, so a clone could not install the plugins that the gates need.
+  # The agent instructions and the gates' per-repository config.  AGENTS.md
+  # is the file Pi and Claude both read first, so the flavor writes it from
+  # its template here rather than asking an agent to write it by hand.
   AgentInstructions:
     module: ToolConfiguration
     files:
-      CLAUDE.md: templates/CLAUDE.md
-      .claude/settings.json: templates/claude-settings.json
+      AGENTS.md: templates/AGENTS.md
       .perl-slop.json: templates/perl-slop.json
-  # The plugins whose skills the hooks and the gates of .perl-slop.json ask for.
-  ClaudeSettings:
-    file: .claude/settings.json
-    plugins:
-      - perl-slop@troglodyne-marketplace
-      - simple-english@simple-english
-  ClaudeMd:
-    file: CLAUDE.md
-    template: templates/CLAUDE.md
-    mentions:
-      - perl-slop:reading-perl
   # dist.ini is the template, with the overrides of .conformance.yml, its
   # authordeps included.  It writes a dist.ini that is missing, too, so
   # Distribution does not name it.

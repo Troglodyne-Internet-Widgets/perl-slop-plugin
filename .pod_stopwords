@@ -109,6 +109,7 @@ HTTPS
 IMAP
 INI
 init
+jiti
 IPs
 IPv
 JSON
@@ -162,7 +163,9 @@ PCIe
 PEM
 perl
 perlcritic
+Perlnavigator
 perltidy
+TypeScript
 PKI
 plaintext
 POSIX

@@ -54,7 +54,7 @@ my %NO_TESTS = map { $_ => 1 } qw{
   dist.ini weaver.ini prereqs.yml prereqs.json MANIFEST.SKIP cpanfile
   .perltidyrc .perlcriticrc .perlcriticrc.compat .pod_stopwords .preferred_modules.ini .preferred_binaries.ini
   .mailmap .gitignore .gitattributes .tests-covering-map.pl
-  .conformance.yml .perl-slop.json .claude/settings.json
+  .conformance.yml .perl-slop.json
 };
 
 return sub {

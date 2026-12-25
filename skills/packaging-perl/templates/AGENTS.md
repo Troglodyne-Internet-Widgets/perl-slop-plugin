@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 This file is the procedure for work in this repository.  The POD and the files
 named below say what the code is and how it is written.

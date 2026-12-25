@@ -257,10 +257,10 @@ subtest 'the map says which files no test reads, and leaves the rest to the reco
 
     foreach my $path (
         qw{
-        Changes LICENSE README.md CLAUDE.md docs/guide.md docs/guide.pod
+        Changes LICENSE README.md AGENTS.md docs/guide.md docs/guide.pod
         dist.ini weaver.ini prereqs.yml
         .perlcriticrc .perltidyrc .pod_stopwords .preferred_modules.ini .mailmap .gitignore .tests-covering-map.pl
-        .conformance.yml .perl-slop.json .claude/settings.json
+        .conformance.yml .perl-slop.json
         git-hooks/pre-commit git-hooks/post-commit git-hooks/post-merge git-hooks/post-rewrite git-hooks/refresh-coverage
         .github/workflows/test.yml xt/author/critic.t
         }
@@ -684,11 +684,13 @@ subtest 'the perl floor is written where PrereqsFile reads it' => sub {
     my $prereqs = slurp("$TEMPLATES/prereqs.yml");
     like( $prereqs, qr/^\s+perl:\s*'\{\{PERL_FLOOR\}\}'$/m, 'the template declares the perl floor' );
 
-    foreach my $file ( map { "$TEMPLATES/$_" } qw{CLAUDE.md perlcriticrc perlcriticrc.compat} ) {
+    foreach my $file ( map { "$TEMPLATES/$_" } qw{AGENTS.md perlcriticrc perlcriticrc.compat} ) {
         my $text = slurp($file);
         my @told = $text =~ m/(prereqs\.yaml)(?![^\n]*not[ ]an[ ]alternative)/g;
         is( scalar @told, 0, "$file tells nobody to write prereqs.yaml" );
     }
+
+    like( slurp("$TEMPLATES/AGENTS.md"), qr/reading-perl/, 'AGENTS.md names the reading skill, so the gates ask for it before the first edit' );
 };
 
 subtest 'the gitignore hides the build of the distribution and not its tests' => sub {
@@ -719,7 +721,7 @@ subtest 'the MANIFEST.SKIP keeps the files for development out of the tarball' =
 
     foreach my $path (
         qw{
-        CLAUDE.md git-hooks/pre-commit git-hooks/refresh-coverage
+        AGENTS.md git-hooks/pre-commit git-hooks/refresh-coverage
         dist.ini weaver.ini prereqs.yml prereqs.json metamerge.yml metamerge.json
         cover_db/runs/1.json MANIFEST.SKIP
         }
@@ -732,7 +734,7 @@ subtest 'the MANIFEST.SKIP keeps the files for development out of the tarball' =
         qw{
         lib/Foo/Bar.pm t/basic.t t/author-critic.t xt/author/pod.t bin/tool share/dist.ini
         Changes LICENSE README README.md INSTALL MANIFEST META.json META.yml Makefile.PL
-        lib/Foo/CLAUDE.md t/git-hooks/pre-commit.t t/data/prereqs.yml
+        lib/Foo/AGENTS.md t/git-hooks/pre-commit.t t/data/prereqs.yml
         }
     ) {
         ok( !$skipped->($path), "it keeps $path" );
@@ -746,7 +748,7 @@ subtest 'the MANIFEST.SKIP keeps the files for development out of the tarball' =
 };
 
 # The release tests of [@TestingMania] load modules that its plugins declare
-# as develop prereqs, and the CLAUDE.md of a scaffold installs only what
+# as develop prereqs, and the AGENTS.md of a scaffold installs only what
 # `dzil authordeps` lists.  So ask dzil itself, which reads dist.ini without
 # loading a plugin.
 subtest 'dzil authordeps lists what the release tests load' => sub {
