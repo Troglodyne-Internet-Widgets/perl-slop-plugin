@@ -66,9 +66,8 @@ my %WRITES = (
     'post-rewrite'          => 'git-hooks/post-rewrite',
     'refresh-coverage'      => 'git-hooks/refresh-coverage',
     'tests-covering-map.pl' => '.tests-covering-map.pl',
-    'CLAUDE.md'             => 'CLAUDE.md',
+    'AGENTS.md'             => 'AGENTS.md',
     'perl-slop.json'        => '.perl-slop.json',
-    'claude-settings.json'  => '.claude/settings.json',
     'metamerge.yml'         => 'metamerge.yml',
 );
 
@@ -293,7 +292,7 @@ subtest 'the profile requires #!perl, unless the repository overrides it' => sub
 
 # The gates are only as good as what the hook makes of them, and a gate on a
 # skill whose plugin a clone cannot install refuses every edit it covers.
-subtest 'the scaffold gates its prose, and can install what the gates ask for' => sub {
+subtest 'the scaffold gates its prose' => sub {
     require_ok("$ROOT/hooks/skill-gates.pl");
     my $repo = repository( 'troglodyne-5.040', %VARIABLES );
     conformance($repo)->update;
@@ -303,17 +302,6 @@ subtest 'the scaffold gates its prose, and can install what the gates ask for' =
     }
     foreach my $path (qw{lib/Foo/Bar.pm t/basic.t dist.ini}) {
         is_deeply( [ PerlSlop::SkillGates::configured( $repo, 'before_edit', $path ) ], [], "an edit of $path does not" );
-    }
-
-    open( my $fh, '<', "$repo/.claude/settings.json" ) or die "settings: $!";
-    my $settings = PerlSlop::SkillGates::read_json($fh);
-    close($fh) or die "settings: $!";
-    my $plugins = $settings->{enabledPlugins} // {};
-    my @enabled = sort grep { $plugins->{$_} } keys %$plugins;
-    is_deeply( \@enabled, [qw{perl-slop@troglodyne-marketplace simple-english@simple-english}], 'the settings enable perl-slop and simple-english' );
-    foreach my $plugin (@enabled) {
-        my ($marketplace) = $plugin =~ m/\@(.+)\z/;
-        ok( $settings->{extraKnownMarketplaces}{$marketplace}{source}{repo}, "and name the marketplace of $plugin, so a clone can install it" );
     }
 };
 

@@ -309,7 +309,7 @@ PERL
     is( $meta && $meta->{prereqs}{runtime}{requires}{perl}, $wants->{perl}, "$label: and requires the perl the case asks for" );    ## no critic (Variables::RequireNoAutovivification) -- core-only, and nothing reads the decoded copy again
   SKIP: {
         skip "$label: no build to look in", 2 unless $meta;
-        my @shipped = grep { -e "$built/$_" } qw{CLAUDE.md git-hooks dist.ini weaver.ini prereqs.yml MANIFEST.SKIP .claude .perlcriticrc};
+        my @shipped = grep { -e "$built/$_" } qw{AGENTS.md git-hooks dist.ini weaver.ini prereqs.yml MANIFEST.SKIP .perlcriticrc};
         is_deeply( \@shipped, [], "$label: and leaves the files for development out of the build" );
         ok( -e "$built/Makefile.PL" && -d "$built/lib", "$label: while it keeps Makefile.PL and lib/" );
     }

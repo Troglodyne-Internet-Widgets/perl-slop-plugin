@@ -226,10 +226,10 @@ that the distribution has under `lib/` is never asked for. `check` fails a
 authordep, and names each difference. Run `conformance adopt` before the first
 such `update`, as for the profile.
 
-`update` also writes two files that Claude Code reads, and `check` fails a
-distribution without them. `.claude/settings.json` enables this plugin and
-simple-english, and it names their marketplaces. So Claude Code offers to
-install both plugins in a new clone. `.perl-slop.json` requires the skill
+`update` also writes `AGENTS.md` from its template and the `.perl-slop.json`
+that the gates read, and `check` fails a distribution without them.
+`AGENTS.md` is the procedure an agent follows here, and both Pi and Claude
+read it first. `.perl-slop.json` requires the skill
 `simple-english:simple-english` before an edit of a Markdown file, a POD file
 or `Changes`. The hooks of this plugin ignore a key in `.perl-slop.json` that
 they do not read, so `check` fails such a key. Commit both files.
@@ -286,10 +286,10 @@ Two parts of it replace work that a release used to need by hand:
   `[Git::Commit]`, which commits the new `Changes` with the release. If it is
   below, the release stops before it starts.
 
-**`CLAUDE.md`** is the procedure an agent follows here, and it is mostly a list
+**`AGENTS.md`** is the procedure an agent follows here, and it is mostly a list
 of which of these skills to invoke when.  It is a starting point rather than a
 finished file: two of its sections are prose gaps in angle brackets -- what the
-distribution is, and the documents it actually has -- and a CLAUDE.md still
+distribution is, and the documents it actually has -- and an AGENTS.md still
 describing a generic distribution is one nobody will trust the rest of.  Fill
 them in with the first commit.
 
@@ -424,7 +424,7 @@ release has only what is committed.
 
 **`MANIFEST.SKIP`** names the tracked files that stay out of the tarball, and
 `[ManifestSkip]` reads it. These are the files for the people who work on the
-distribution: `CLAUDE.md`, `git-hooks/`, and the files that only `dzil` reads,
+distribution: `AGENTS.md`, `git-hooks/`, and the files that only `dzil` reads,
 such as `dist.ini`. Each line is a regex that ExtUtils::Manifest matches against
 the path from the root, so anchor it with `^`. A file that `.gitignore` names
 needs no line, and a dotfile needs none, because `[Git::GatherDir]` gathers
