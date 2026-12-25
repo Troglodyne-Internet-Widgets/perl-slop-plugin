@@ -13,6 +13,18 @@ To prefer any of my skills to others, you'll need to slap something like this in
 }
 ```
 
+## Using it with Pi
+
+The skills, prompt templates and gates also ship as a Pi package, with a
+Perlnavigator LSP client on top.  Install it with one command:
+
+```sh
+pi install git:github.com/Troglodyne-Internet-Widgets/perl-slop-plugin@v0.22.0
+```
+
+`PI.md` has the prerequisites (a `perlnavigator` package and a perlbrew
+perl) and what each piece of the plugin becomes in Pi.
+
 
 ## Hooks that ask for the skills
 
