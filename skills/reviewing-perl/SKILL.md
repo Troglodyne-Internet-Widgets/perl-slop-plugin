@@ -91,7 +91,9 @@ answer:
    file already loads.
 3. Every module that is installed for the perl that runs the code, whether
    the distribution depends on it or not.  The search is below.
-4. CPAN.  Search MetaCPAN for the job, not for your name for it.
+4. CPAN.  Search for the job, not for your name for it.  If the perldoc MCP
+   server is loaded, call its `search_perldoc` with two words of the job, and
+   read a hit with `get_pod`.  If the server is not loaded, search MetaCPAN.
 
 Step 3 is a search of files on the disk, and it takes less than a second.  So
 do it for each block of logic, before you decide to keep your own code.
