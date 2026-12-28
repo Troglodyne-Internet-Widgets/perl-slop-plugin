@@ -741,7 +741,7 @@ header says only "for scripts" is one that will drift into a copy of the first.
 ```
 dzil test --release  # release and author tests as well as yours
 dzil build           # look in the tarball; the MANIFEST is a common surprise
-dzil release         # tags, pushes, uploads
+dzil release         # tags, pushes, uploads, installs
 ```
 
 `dzil release` runs `[Git::Check]` first. It refuses a tree with uncommitted
@@ -750,3 +750,20 @@ entry to `Changes`, commits `Changes` and `README.md`, tags `%v`, pushes and
 uploads to CPAN. The next release gets the next version from that tag. If you
 do not want the upload, take `[UploadToCPAN]` out before you find out at the
 end.
+
+After the upload, `[InstallRelease]` runs `cpanm --sudo .` in the build
+directory. So the perl that runs dzil gets the release before the index of CPAN
+serves it. cpanm runs the tests as you, and only `make install` as root, so
+sudo asks for your password at the end. The `cpanm` on your `PATH` installs
+into its own perl. If that perl is not the one that runs dzil, put the perl of
+dzil first on your `PATH`. If the install fails, the plugin logs `Install
+failed` and the release still finishes. So read the end of the output. A
+distribution that is released with no terminal, for example from CI, turns the
+plugin off in `.conformance.yml`:
+
+```yaml
+checks:
+  DistIni:
+    overrides:
+      InstallRelease: off
+```
