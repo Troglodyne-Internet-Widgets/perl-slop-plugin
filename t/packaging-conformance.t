@@ -33,6 +33,7 @@ BEGIN {
     eval { require Dist::Conformance::Check::RefusedIniKeys; 1 } or plan skip_all => 'Dist::Conformance is too old to have the check RefusedIniKeys, which the flavors run';
     eval { require Dist::Conformance::Check::DistIni;        1 } or plan skip_all => 'Dist::Conformance is too old to have the check DistIni, which the flavors run';
     eval { require Dist::Conformance::Check::FileLines;      1 } or plan skip_all => 'Dist::Conformance is too old to have the check FileLines, which the flavors run';
+    eval { require Dist::Conformance::Check::FileTemplate;   1 } or plan skip_all => 'Dist::Conformance is too old to have the check FileTemplate, which the flavors run';
     Dist::Conformance::Check::SystemPackages->config_schema->{properties}{template} or plan skip_all => 'Dist::Conformance is too old for the template of SystemPackages, which the flavors give';
 }
 
@@ -68,6 +69,7 @@ my %WRITES = (
     'refresh-coverage'      => 'git-hooks/refresh-coverage',
     'tests-covering-map.pl' => '.tests-covering-map.pl',
     'AGENTS.md'             => 'AGENTS.md',
+    'CLAUDE.md'             => 'CLAUDE.md',
     'perl-slop.json'        => '.perl-slop.json',
     'metamerge.yml'         => 'metamerge.yml',
 );
@@ -195,6 +197,24 @@ subtest 'an update gives .claude/worktrees/ to a .gitignore without it' => sub {
 
     my @again = map { @{ $_->{changes} } } @{ conformance($repo)->update };
     is_deeply( \@again, [], 'and a second update changes nothing' ) or diag( explain \@again );
+};
+
+# Claude Code reads CLAUDE.md and not AGENTS.md.  An older distribution has a
+# CLAUDE.md with its instructions in it, and that text must reach AGENTS.md
+# before the import replaces it.
+subtest 'a CLAUDE.md that does not only import AGENTS.md fails, and the update keeps it' => sub {
+    my $repo = repository( 'troglodyne-compat', %VARIABLES );
+    conformance($repo)->update;
+    is( slurp("$repo/CLAUDE.md"), "\@AGENTS.md\n", 'the scaffold imports AGENTS.md' );
+
+    spew( "$repo/CLAUDE.md", "# CLAUDE.md\n\nThe instructions of Foo-Bar.\n" );
+    my ($before) = grep { $_->{check} eq 'ClaudeImport' } @{ conformance($repo)->check };
+    is( $before->{status}, 'fail', 'check fails a CLAUDE.md with the instructions in it' );
+    like( $before->{detail}, qr/CLAUDE[.]md/, 'and names the file' ) or diag( explain $before );
+
+    my ($plan) = grep { $_->{check} eq 'ClaudeImport' } @{ conformance($repo)->update };
+    is( slurp("$repo/CLAUDE.md"), "# CLAUDE.md\n\nThe instructions of Foo-Bar.\n", 'update keeps what it says' );
+    like( join( "\n", @{ $plan->{manual} } ), qr/CLAUDE[.]md/, 'and tells a person to move it' ) or diag( explain $plan );
 };
 
 subtest 'every template is scaffolded by a flavor' => sub {

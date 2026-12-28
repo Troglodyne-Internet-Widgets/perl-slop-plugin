@@ -228,14 +228,19 @@ such `update`, as for the profile.
 
 `update` also writes `AGENTS.md` from its template and the `.perl-slop.json`
 that the gates read, and `check` fails a distribution without them.
-`AGENTS.md` is the procedure an agent follows here, and both Pi and Claude
-read it first. The scaffold writes no `.claude/settings.json`, so a scaffolded
+`AGENTS.md` is the procedure an agent follows here, and Pi reads it first.
+Claude Code reads `CLAUDE.md` and not `AGENTS.md`, so `update` writes a
+`CLAUDE.md` that is the one line `@AGENTS.md`, which imports it. `check` fails
+a `CLAUDE.md` with any other text. An older distribution has a `CLAUDE.md` with
+the instructions in it, and Claude Code reads that file in place of
+`AGENTS.md`. Move its text into `AGENTS.md`, then replace it with the
+template. The scaffold writes no `.claude/settings.json`, so a scaffolded
 distribution does not enable perl-slop or simple-english for Claude Code
 users: `AGENTS.md` is the guidance they get instead, and `.perl-slop.json`
 requires the skill
 `simple-english:simple-english` before an edit of a Markdown file, a POD file
 or `Changes`. The hooks of this plugin ignore a key in `.perl-slop.json` that
-they do not read, so `check` fails such a key. Commit both files.
+they do not read, so `check` fails such a key. Commit the three files.
 
 Commit `.conformance.yml` with the rest. It records which flavor the
 distribution follows, so that `conformance check` can find a file that drifts
@@ -427,7 +432,7 @@ release has only what is committed.
 
 **`MANIFEST.SKIP`** names the tracked files that stay out of the tarball, and
 `[ManifestSkip]` reads it. These are the files for the people who work on the
-distribution: `AGENTS.md`, `git-hooks/`, and the files that only `dzil` reads,
+distribution: `AGENTS.md`, `CLAUDE.md`, `git-hooks/`, and the files that only `dzil` reads,
 such as `dist.ini`. Each line is a regex that ExtUtils::Manifest matches against
 the path from the root, so anchor it with `^`. A file that `.gitignore` names
 needs no line, and a dotfile needs none, because `[Git::GatherDir]` gathers
