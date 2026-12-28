@@ -16,6 +16,7 @@
 
 # For the people who work on the distribution, not for anyone who installs it.
 ^AGENTS\.md$
+^CLAUDE\.md$
 ^git-hooks/
 
 # Read by dzil at the build, which writes what they say into META.json,

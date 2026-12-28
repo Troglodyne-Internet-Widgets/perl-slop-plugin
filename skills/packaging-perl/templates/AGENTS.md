@@ -30,20 +30,24 @@ if you raise or lower the floor, change the profile as well as the `use` lines.
 A test that passes on one perl says nothing about another.  Before you say
 that a change works, run the tests on a perl of the floor and on the newest
 perl that you have.  perlbrew has the perls that are not on the `PATH`.
-`perlbrew list` names them, and `perlbrew exec` runs the tests with one:
+`perlbrew list` names them.  In the commands below, `perl-X` is one of those
+names, such as `perl-5.40.2` for a floor of `5.040`.  Run `prove` through that
+perl:
 
 ```
 perlbrew list
-perlbrew exec --with perl-5.36.3 prove -lr t
+~/perl5/perlbrew/perls/perl-X/bin/perl ~/perl5/perlbrew/perls/perl-X/bin/prove -lr t
 ```
 
-If perlbrew has no perl of the floor, `perlbrew install` builds one, for
-example `perlbrew install perl-5.36.3`.  If a perl of perlbrew lacks a
-prerequisite, install the prerequisites into that perl.  Run `cpanm` with that
-perl, so that it installs there:
+`perlbrew exec --with perl-X prove -lr t` once printed its environment and
+exited 255 without running a test.
+
+If perlbrew has no perl of the floor, `perlbrew install perl-X` builds one.  If
+a perl of perlbrew lacks a prerequisite, install the prerequisites into that
+perl.  Run `cpanm` with that perl, so that it installs there:
 
 ```
-dzil listdeps | grep -vx perl | xargs ~/perl5/perlbrew/perls/perl-5.36.3/bin/perl "$(command -v cpanm)" --notest
+dzil listdeps | grep -vx perl | xargs ~/perl5/perlbrew/perls/perl-X/bin/perl "$(command -v cpanm)" --notest
 ```
 
 In the pull request, name each perl that you ran the tests on.
@@ -52,7 +56,7 @@ In the pull request, name each perl that you ran the tests on.
 
 | | |
 |---|---|
-| `perldoc {{DIST}}` | what this is for and how a caller uses it |
+| `perldoc <the main module>` | what this is for and how a caller uses it |
 | `.perlcriticrc` | the policies, which are the house style made enforceable |
 | `Changes` | what changed and when, per release |
 | `dist.ini` | the build, and what has to be installed to run it |

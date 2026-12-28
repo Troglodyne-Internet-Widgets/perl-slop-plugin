@@ -6,14 +6,24 @@ description: The build, agent harness and tools of every troglodyne distribution
 variables:
   VERSION: '0.001'
 checks:
-  # The agent instructions and the gates' per-repository config.  AGENTS.md
-  # is the file Pi and Claude both read first, so the flavor writes it from
-  # its template here rather than asking an agent to write it by hand.
+  # The agent instructions and the gates' per-repository config.  Pi reads
+  # AGENTS.md, so the flavor writes it from its template here rather than
+  # asking an agent to write it by hand.  Claude Code reads CLAUDE.md, and
+  # ClaudeImport makes that file import AGENTS.md.
   AgentInstructions:
     module: ToolConfiguration
     files:
       AGENTS.md: templates/AGENTS.md
       .perl-slop.json: templates/perl-slop.json
+  # Claude Code reads CLAUDE.md and not AGENTS.md, so CLAUDE.md is the one
+  # line that imports AGENTS.md.  An older distribution has a CLAUDE.md with
+  # the instructions in it, which Claude Code would read in place of
+  # AGENTS.md, so the check fails any other text.  The update does not
+  # replace such a file: its text goes into AGENTS.md by hand first.
+  ClaudeImport:
+    module: FileTemplate
+    file: CLAUDE.md
+    template: templates/CLAUDE.md
   # dist.ini is the template, with the overrides of .conformance.yml, its
   # authordeps included.  It writes a dist.ini that is missing, too, so
   # Distribution does not name it.
