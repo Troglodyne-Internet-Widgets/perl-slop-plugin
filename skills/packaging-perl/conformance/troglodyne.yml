@@ -30,6 +30,19 @@ checks:
       LICENSE: templates/LICENSE
       .gitignore: templates/gitignore
       .mailmap: templates/mailmap
+  # Distribution writes .gitignore only where it is missing, and the rest of
+  # the file is the repository's.  So this gives the line to a .gitignore made
+  # before the template had it.  The name sorts after Distribution, so a new
+  # distribution gets the template first, and the line is then there.
+  GitIgnore:
+    module: FileLines
+    file: .gitignore
+    lines:
+      - .claude/worktrees/
+    preamble: |
+      # Claude Code makes a worktree here for each agent that it isolates.  They are
+      # not part of the distribution, and [Git::Check] refuses a release while they
+      # are untracked.
   ToolConfiguration:
     files:
       .perltidyrc: templates/perltidyrc
