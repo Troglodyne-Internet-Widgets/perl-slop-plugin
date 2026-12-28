@@ -32,6 +32,7 @@ BEGIN {
     eval { require Dist::Conformance::Check::SystemPackages; 1 } or plan skip_all => 'Dist::Conformance is too old to have the check SystemPackages, which the flavors run';
     eval { require Dist::Conformance::Check::RefusedIniKeys; 1 } or plan skip_all => 'Dist::Conformance is too old to have the check RefusedIniKeys, which the flavors run';
     eval { require Dist::Conformance::Check::DistIni;        1 } or plan skip_all => 'Dist::Conformance is too old to have the check DistIni, which the flavors run';
+    eval { require Dist::Conformance::Check::FileLines;      1 } or plan skip_all => 'Dist::Conformance is too old to have the check FileLines, which the flavors run';
     Dist::Conformance::Check::SystemPackages->config_schema->{properties}{template} or plan skip_all => 'Dist::Conformance is too old for the template of SystemPackages, which the flavors give';
 }
 
@@ -176,6 +177,26 @@ subtest 'an update gives MANIFEST.SKIP to a distribution without one' => sub {
     is( slurp("$repo/MANIFEST.SKIP"), "^local-notes/\n", 'and leaves a copy that the distribution changed' );
 };
 
+# A .gitignore is the repository's own, so the update adds the line and keeps
+# the rest.
+subtest 'an update gives .claude/worktrees/ to a .gitignore without it' => sub {
+    my $repo = repository( 'troglodyne-compat', %VARIABLES );
+    conformance($repo)->update;
+    spew( "$repo/.gitignore", "*.swp\n/local-notes/\n" );
+
+    my ($before) = grep { $_->{check} eq 'GitIgnore' } @{ conformance($repo)->check };
+    is( $before->{status}, 'fail', 'check fails the distribution' );
+    like( $before->{detail}, qr{[.]claude/worktrees/}, 'and names the line' ) or diag( explain $before );
+
+    conformance($repo)->update;
+    my $text = slurp("$repo/.gitignore");
+    like( $text, qr{\A[*][.]swp\n/local-notes/\n}, 'update keeps what the file had' );
+    like( $text, qr{^[.]claude/worktrees/$}m,      'and adds the line' );
+
+    my @again = map { @{ $_->{changes} } } @{ conformance($repo)->update };
+    is_deeply( \@again, [], 'and a second update changes nothing' ) or diag( explain \@again );
+};
+
 subtest 'every template is scaffolded by a flavor' => sub {
     my @templates = sort map { s{\A.*/}{}r } grep { !-d } File::Glob::bsd_glob("$TEMPLATES/*");
     is_deeply( [ grep { !$written{$_} } @templates ], [], 'no template is left for a person to copy' );
@@ -231,8 +252,8 @@ subtest 'dist.ini lets [GithubMeta] take the account from the remote' => sub {
 subtest 'dist.ini is the template with the overrides, and update brings it back' => sub {
     my $repo  = repository( 'troglodyne-5.040', %VARIABLES );
     my $check = sub {
-        my ($check) = grep { $_->{check} eq 'DistIni' } @{ conformance($repo)->check };
-        return $check;
+        my ($result) = grep { $_->{check} eq 'DistIni' } @{ conformance($repo)->check };
+        return $result;
     };
     conformance($repo)->update;
     is( $check->()->{status}, 'pass', 'the dist.ini that update writes passes' );
@@ -243,7 +264,7 @@ subtest 'dist.ini is the template with the overrides, and update brings it back'
     my $old = $check->();
     is( $old->{status}, 'fail', 'one with a version of its own and an older authordep fails' );
     like( $old->{detail}, qr/\Q$module\E\ 0[.]001,\ not\ \Q$version\E/, 'and names the authordep and both versions' );
-    like( $old->{detail}, qr/before\ the\ first\ section/, 'and the key before the first section' );
+    like( $old->{detail}, qr/before\ the\ first\ section/,              'and the key before the first section' );
     conformance($repo)->update;
     is( slurp("$repo/dist.ini"), $template, 'and update writes the template again' );
 };
