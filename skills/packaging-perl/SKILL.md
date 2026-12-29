@@ -132,7 +132,10 @@ conformance check  --standards <the root of this plugin>
 skill you are reading, and fetches nothing. Without it, `conformance` fetches
 the repository that `source` names. `update` writes each template under its
 name, with its placeholders filled in. It makes the hooks executable and
-installs them into `.git/hooks`. If no variable fills a placeholder of a
+installs them where git runs hooks from. That is `.git/hooks`, unless
+`core.hooksPath` names another directory. With a `core.hooksPath` of
+`git-hooks`, git runs the tracked hooks, so `update` installs nothing, and
+each worktree runs the hooks of its own branch. If no variable fills a placeholder of a
 template, `update` does not write that file, and it says which variable to add.
 `check` must report a pass for each check.
 
