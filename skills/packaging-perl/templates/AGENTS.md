@@ -30,14 +30,20 @@ if you raise or lower the floor, change the profile as well as the `use` lines.
 A test that passes on one perl says nothing about another.  Before you say
 that a change works, run the tests on a perl of the floor and on the newest
 perl that you have.  perlbrew has the perls that are not on the `PATH`.
-`perlbrew list` names them.  In the commands below, `perl-X` is one of those
-names, such as `perl-5.40.2` for a floor of `5.040`.  Run `prove` through that
-perl:
+`perlbrew list` names them, and they are in `perls/` under the root of
+perlbrew.  The root is `$PERLBREW_ROOT`, or `~/perl5/perlbrew` when that
+variable is not set.  In the commands below, `ROOT` is that directory, and
+`perl-X` is one of the names, such as `perl-5.40.2` for a floor of `5.040`.
+Run `prove` through that perl, by its absolute path:
 
 ```
 perlbrew list
-~/perl5/perlbrew/perls/perl-X/bin/perl ~/perl5/perlbrew/perls/perl-X/bin/prove -lr t
+ROOT/perls/perl-X/bin/perl ROOT/perls/perl-X/bin/prove -lr t
 ```
+
+Write out the path of `ROOT` in full.  A permission rule matches the text of
+a command, so `$PERLBREW_ROOT/perls/...` does not match a rule for the path.
+If the system prompt names a perl of the floor, use the command that it gives.
 
 `perlbrew exec --with perl-X prove -lr t` once printed its environment and
 exited 255 without running a test.
@@ -47,10 +53,13 @@ a perl of perlbrew lacks a prerequisite, install the prerequisites into that
 perl.  Run `cpanm` with that perl, so that it installs there:
 
 ```
-dzil listdeps | grep -vx perl | xargs ~/perl5/perlbrew/perls/perl-X/bin/perl "$(command -v cpanm)" --notest
+dzil listdeps | grep -vx perl | xargs ROOT/perls/perl-X/bin/perl "$(command -v cpanm)" --notest
 ```
 
-In the pull request, name each perl that you ran the tests on.
+Your permissions can refuse `perlbrew install` or the install of the
+prerequisites, because another program supplies the perls.  Then test on the
+perls that you have.  In the pull request, name each perl that you ran the
+tests on, and each command that was refused.
 
 ## Where it is written down
 
