@@ -68,7 +68,10 @@ checks:
       post-rewrite: templates/post-rewrite
       refresh-coverage: templates/refresh-coverage
     differ: info
-    replace: false
+    # true until every spoke has had an update with the header comments that
+    # say core.hooksPath.  A spoke whose hooks differ on purpose sets false in
+    # its .conformance.yml.
+    replace: true
     install: true
   # The keys that hooks/skill-gates.pl reads, which ignores any other.
   # AgentInstructions writes the file, so a distribution without it does not

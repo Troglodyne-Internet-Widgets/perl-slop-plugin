@@ -20,7 +20,7 @@
 # no opinion about versions -- the file it reads is already the right one, and
 # changing your floor means replacing that file rather than editing this.
 #
-# Install it: cp git-hooks/pre-commit .git/hooks/
+# Install it: git config core.hooksPath git-hooks
 #
 # A file qualifies three ways:
 #   - a .pm, .pl or .t extension
