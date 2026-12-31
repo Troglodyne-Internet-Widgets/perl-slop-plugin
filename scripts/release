@@ -1,0 +1,170 @@
+#!/bin/bash
+# Release perl-slop from the tip of origin/master, as "Releasing" in CLAUDE.md
+# says: run the evals, bump the version, commit, tag, push, pin the release in
+# the marketplace, and update the plugin that Claude Code has installed.
+#
+#   scripts/release --why TEXT [--minor | --version X.Y.Z] [--skip-evals]
+#   scripts/release --message FILE [--minor | --version X.Y.Z] [--skip-evals]
+#
+# Without --minor or --version, the release is the next patch version.
+# --why gives the reason for a patch or a minor release, and the script writes
+# the rest of the message: the subject of each commit since the last release,
+# and whether the evals ran.  --message gives the whole message instead, and
+# its first line must be "Release X.Y.Z".  --skip-evals releases without the
+# paid evals, and the message says so.  --dry-run makes the two commits and the
+# tag in temporary copies, prints them, and pushes and updates nothing.
+#
+# It works in a temporary worktree and a temporary clone, so it changes no
+# checkout, and it removes both when it ends.  It stops at the first check that
+# fails, before it pushes anything.
+#
+# These variables change what it talks to, for the tests:
+#   MARKETPLACE_URL  the marketplace repository; by default, the remote of
+#                    this checkout with claude-plugins-marketplace in place of
+#                    perl-slop-plugin
+#   CLAUDE           the claude program, by default claude
+#   PROVE            the prove program for the evals, by default prove
+set -euo pipefail
+
+usage() {
+    sed -n '6,7p' "$0" | sed 's/^# //' >&2
+    exit 2
+}
+
+bump=patch
+version=
+why=
+message=
+evals=1
+dry=0
+while (($#)); do
+    case "$1" in
+        --minor) bump=minor; shift ;;
+        --version) version="${2:?--version needs a version}"; shift 2 ;;
+        --why) why="${2:?--why needs a reason}"; shift 2 ;;
+        --message) message="${2:?--message needs a file}"; shift 2 ;;
+        --skip-evals) evals=0; shift ;;
+        --dry-run) dry=1; shift ;;
+        *) usage ;;
+    esac
+done
+if [[ -z $why && -z $message ]] || [[ -n $why && -n $message ]]; then
+    echo "Give the reason for the release with --why, or the whole message with --message." >&2
+    usage
+fi
+
+repo="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
+remote="$(git -C "$repo" remote get-url origin)"
+market_url="${MARKETPLACE_URL:-${remote/perl-slop-plugin/claude-plugins-marketplace}}"
+claude="${CLAUDE:-claude}"
+prove="${PROVE:-prove}"
+
+say() { printf '\n== %s\n' "$*"; }
+die() {
+    echo "$*" >&2
+    exit 1
+}
+
+# The version in a JSON file, from its first "version" key after the name of
+# the plugin, which is how plugin.json and the entry of the marketplace say it.
+json_version() {
+    perl -0ne 'print $1 if /"name"\s*:\s*"perl-slop".*?"version"\s*:\s*"([^"]+)"/s' "$1"
+}
+set_json_version() {
+    perl -0pi -e 's/("name"\s*:\s*"perl-slop".*?"version"\s*:\s*")[^"]+"/${1}'"$2"'"/s' "$1"
+}
+
+tmp="$(mktemp -d)"
+work="$tmp/plugin"
+market="$tmp/marketplace"
+tagged=0
+pushed=0
+cleanup() {
+    if ((tagged && !pushed)); then git -C "$repo" tag -d "$tag" >/dev/null; fi
+    git -C "$repo" worktree remove --force "$work" 2>/dev/null || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+say "perl-slop-plugin at origin/master"
+git -C "$repo" fetch -q origin --tags
+git -C "$repo" worktree add -q --detach "$work" origin/master
+git -C "$work" log --oneline -1
+
+current="$(json_version "$work/.claude-plugin/plugin.json")"
+[[ $current =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "plugin.json has no version that this script reads: '$current'"
+if [[ -z $version ]]; then
+    case $bump in
+        minor) version="${BASH_REMATCH[1]}.$((BASH_REMATCH[2] + 1)).0" ;;
+        patch) version="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))" ;;
+    esac
+fi
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "Not a version: $version"
+last="perl-slop--v$current"
+tag="perl-slop--v$version"
+git -C "$repo" rev-parse -q --verify "refs/tags/$last" >/dev/null || die "The last release, $current, has no tag $last."
+git -C "$repo" rev-parse -q --verify "refs/tags/$tag" >/dev/null && die "The tag $tag exists already."
+changes="$(git -C "$work" log --no-merges --format='- %s' "$last..HEAD")"
+[[ -n $changes ]] || die "Nothing changed since $last."
+echo "Release $current -> $version, with these changes:"
+echo "$changes"
+
+if ((evals)); then
+    say "The paid evals of the skills that changed since $last"
+    (cd "$work" && RELEASE_TESTING=1 "$prove" -v t/release-evals.t </dev/null) || die "The evals failed, so there is no release."
+    ran="The paid evals of the skills that changed since $last ran and passed."
+else
+    ran="The paid evals did not run for this release, at the request of the maintainer."
+fi
+
+msgfile="$tmp/message"
+if [[ -n $message ]]; then
+    [[ -s $message ]] || die "No message in $message"
+    cp "$message" "$msgfile"
+    [[ "$(head -1 "$msgfile")" == "Release $version" ]] || die "The first line of $message is not 'Release $version'."
+else
+    kind=Patch
+    [[ ${version##*.} == 0 ]] && kind=Minor
+    {
+        printf 'Release %s\n\n' "$version"
+        printf '%s, because %s\n' "$kind" "$why" | fmt -w 76
+        printf '\nChanges since %s:\n\n%s\n\n' "$current" "$changes"
+        printf '%s\n' "$ran" | fmt -w 76
+    } >"$msgfile"
+fi
+
+say "The release commit and $tag"
+set_json_version "$work/.claude-plugin/plugin.json" "$version"
+[[ "$(json_version "$work/.claude-plugin/plugin.json")" == "$version" ]] || die "plugin.json does not say $version."
+[[ "$(git -C "$work" diff --numstat)" == $'1\t1\t.claude-plugin/plugin.json' ]] || die "The release commit must change only the version in .claude-plugin/plugin.json."
+git -C "$work" commit -q -a -F "$msgfile"
+git -C "$work" tag -a "$tag" -m "perl-slop $version"
+tagged=1
+git -C "$work" show --stat HEAD
+
+say "The marketplace pins perl-slop $version"
+git clone -q --depth 1 "$market_url" "$market"
+set_json_version "$market/.claude-plugin/marketplace.json" "$version"
+[[ "$(git -C "$market" diff --numstat)" == $'1\t1\t.claude-plugin/marketplace.json' ]] || die "The marketplace change must be the one line of the version of perl-slop."
+git -C "$market" commit -q -a -m "perl-slop $version"
+git -C "$market" show HEAD
+marketplace="$(perl -0ne 'print $1 if /\A\s*\{\s*"name"\s*:\s*"([^"]+)"/' "$market/.claude-plugin/marketplace.json")"
+[[ -n $marketplace ]] || die "The marketplace.json has no name first."
+
+if ((dry)); then
+    say "Dry run: nothing was pushed, and the plugin was not updated."
+    exit 0
+fi
+
+say "Push master and $tag of perl-slop-plugin, then master of the marketplace"
+git -C "$work" push origin HEAD:master "$tag"
+pushed=1
+git -C "$market" push origin HEAD:master ||
+    die "perl-slop $version is tagged and pushed, but the marketplace still pins $current.  Set its version of perl-slop to $version, commit it as 'perl-slop $version', and push master."
+
+say "Update the plugin that Claude Code has installed"
+# Both with stdin closed: from a Claude Code session with stdin open, the first one hangs.
+"$claude" plugin marketplace update "$marketplace" </dev/null
+"$claude" plugin update "perl-slop@$marketplace" </dev/null
+
+say "Released perl-slop $version.  Restart Claude Code to load it."

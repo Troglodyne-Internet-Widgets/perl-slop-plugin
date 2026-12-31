@@ -39,18 +39,29 @@ The output of the test can fail to show why a case failed. If it does, add a che
 
 A release changes two repositories: this one and the marketplace, `Troglodyne-Internet-Widgets/claude-plugins-marketplace`. The marketplace pins the plugin version, so a tag here does not reach installs by itself.
 
-1. Merge or commit the changes to `master` first.
-2. Run the evals of the skills that changed since the last release: `RELEASE_TESTING=1 prove -v t/release-evals.t`. Each case is a paid Claude session, so the test runs only the skills whose files or cases changed since the last `perl-slop--v*` tag, and stops at its cost cap. It needs `claude` logged in, and `bubblewrap` and `socat` for the sandbox. Do not release while it fails.  In the event that `bwrap` can't make its sandbox, ask the user to run scripts/setup-eval-sandbox.
-3. Bump `version` in `.claude-plugin/plugin.json`. Change nothing else in that commit.
-4. Commit it as `Release X.Y.Z`. In the body, say why the release is minor or patch, and summarize what changed.
-5. Make an annotated tag: `git tag -a perl-slop--vX.Y.Z -m "perl-slop X.Y.Z"`.
-6. Push `master` and the tag: `git push origin master perl-slop--vX.Y.Z`.
-7. In a clone of the marketplace, bump the perl-slop `version` in `.claude-plugin/marketplace.json`.
-8. Commit it as `perl-slop X.Y.Z`, and push it to `master`.
-9. Refresh the marketplace: `claude plugin marketplace update troglodyne-marketplace </dev/null`.
-10. Update the plugin: `claude plugin update perl-slop@troglodyne-marketplace </dev/null`.
-11. Restart Claude Code to load the new version.
-
-Close standard input on both of those. If you run step 9 from inside a Claude Code session with stdin open, it hangs. It looks like a slow clone until something kills it. With `</dev/null` it finishes in seconds. Step 10 has not hung, and takes the redirect for the same reason.
-
 If a release adds a skill or a gate, or widens what a gate refuses, use a minor version. For fixes and wording, use a patch version.
+
+Merge the changes to `master` first. Then run `scripts/release` from any checkout of this repository:
+
+```
+scripts/release --why 'the wording of testing-perl changed.'
+scripts/release --minor --why 'a gate refuses more.'
+scripts/release --message FILE
+```
+
+The script releases the tip of `origin/master`. It works in a temporary worktree and a temporary clone of the marketplace, so it changes no checkout. It stops at the first check that fails, before it pushes anything. These are its steps:
+
+1. It runs the evals of the skills that changed since the last release, with `RELEASE_TESTING=1 prove -v t/release-evals.t`. If they fail, there is no release. `--skip-evals` leaves them out, and the message of the release then says so.
+2. It sets the next version in `.claude-plugin/plugin.json`: the next patch version, the next minor version with `--minor`, or the version that `--version` gives. The commit changes nothing else.
+3. It commits it as `Release X.Y.Z`. With `--why`, it writes the body: the reason, the subject of each commit since the last tag, and whether the evals ran. With `--message`, the file is the whole message, and its first line must be `Release X.Y.Z`.
+4. It makes the annotated tag `perl-slop--vX.Y.Z`, and pushes `master` and the tag.
+5. It sets the perl-slop `version` in `.claude-plugin/marketplace.json` of the marketplace, commits it as `perl-slop X.Y.Z`, and pushes `master` of the marketplace.
+6. It runs `claude plugin marketplace update troglodyne-marketplace` and `claude plugin update perl-slop@troglodyne-marketplace`, each with standard input closed.
+
+`--dry-run` makes the commits and the tag in the temporary copies, prints them, and pushes nothing. It also removes the tag again. After a release, restart Claude Code to load the new version.
+
+The evals are paid Claude sessions. They need `claude` logged in, and `bubblewrap` and `socat` for the sandbox. The test runs only the skills whose files or cases changed since the last `perl-slop--v*` tag, and stops at its cost cap. If `bwrap` cannot make its sandbox, ask the user to run `scripts/setup-eval-sandbox`.
+
+The script closes standard input on both `claude` commands. If you run the marketplace update from inside a Claude Code session with stdin open, it hangs. It looks like a slow clone until something kills it. With `</dev/null` it finishes in seconds.
+
+An agent in auto mode cannot push to `master`, so the user runs the script.
