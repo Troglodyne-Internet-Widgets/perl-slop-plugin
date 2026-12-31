@@ -28,8 +28,12 @@ that file names the policies that this version of perl makes unnecessary.  So
 if you raise or lower the floor, change the profile as well as the `use` lines.
 
 A test that passes on one perl says nothing about another.  Before you say
-that a change works, run the tests on a perl of the floor and on the newest
-perl that you have.  perlbrew has the perls that are not on the `PATH`.
+that a change works, run the tests that it can break on a perl of the floor and
+on the newest perl that you have.  The pre-commit hook runs them on one perl
+only.  To list them, stage the change and run
+`git diff --cached --full-index | tests-covering --diff --unexplained all`.
+It prints one test file per line.  Do not run the whole suite unless it prints
+every test.  perlbrew has the perls that are not on the `PATH`.
 `perlbrew list` names them, and they are in `perls/` under the root of
 perlbrew.  The root is `$PERLBREW_ROOT`, or `~/perl5/perlbrew` when that
 variable is not set.  In the commands below, `ROOT` is that directory, and
@@ -38,7 +42,7 @@ Run `prove` through that perl, by its absolute path:
 
 ```
 perlbrew list
-ROOT/perls/perl-X/bin/perl ROOT/perls/perl-X/bin/prove -lr t
+ROOT/perls/perl-X/bin/perl ROOT/perls/perl-X/bin/prove -l t/<file>.t
 ```
 
 Write out the path of `ROOT` in full.  A permission rule matches the text of
