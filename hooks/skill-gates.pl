@@ -62,12 +62,12 @@ stopping work.  C<PERL_SLOP_GATES=0> in the environment turns it off.
 our $PLUGIN = 'perl-slop';
 
 our %BASE = (
-    edit   => ['perl-slop:reading-perl'],
-    commit => [qw{perl-slop:data-perl perl-slop:testing-perl perl-slop:reviewing-perl}],
-    prose  => [ 'perl-slop:information-security', 'perl-slop:situational-awareness' ],
-    signal => ['perl-slop:killing-processes'],
-    copy   => ['perl-slop:copying-files'],
-    pr     => ['perl-slop:pull-requests'],
+    edit    => ['perl-slop:reading-perl'],
+    commit  => [qw{perl-slop:data-perl perl-slop:testing-perl perl-slop:reviewing-perl}],
+    prose   => [ 'perl-slop:information-security', 'perl-slop:situational-awareness' ],
+    signal  => ['perl-slop:killing-processes'],
+    copy    => ['perl-slop:copying-files'],
+    pr      => ['perl-slop:pull-requests'],
     debug   => ['perl-slop:debugging-perl'],
     history => ['perl-slop:keeping-history-linear'],
 );
@@ -211,10 +211,10 @@ our $COPY_RX              = qr{
 # merging of a pull request.  The switches of git, such as -C dir, can come
 # before its command.  A force push is -f in a cluster, --force and its two
 # safer forms, or a refspec that starts with +.
-our $GIT_PROGRAM_RX  = qr{ git (?: \s+-[Cc]\s+\S+ | \s+--[\w-]+(?:=\S+)? )* \s+ };
-our $FORCE_PUSH_RX   = qr{ push\s+ $WORDS_BEFORE_FLAG_RX (?: -[[:alpha:]]*f(?![\w-]) | --force(?:-with-lease|-if-includes)?(?![\w-]) | \+\S ) };
-our $HISTORY_GIT_RX  = qr{ (?:rebase|merge|pull|cherry-pick|revert)(?![\w-]) | $FORCE_PUSH_RX };
-our $HISTORY_RX      = qr{
+our $GIT_PROGRAM_RX = qr{ git (?: \s+-[Cc]\s+\S+ | \s+--[\w-]+(?:=\S+)? )* \s+ };
+our $FORCE_PUSH_RX  = qr{ push\s+ $WORDS_BEFORE_FLAG_RX (?: -[[:alpha:]]*f(?![\w-]) | --force(?:-with-lease|-if-includes)?(?![\w-]) | \+\S ) };
+our $HISTORY_GIT_RX = qr{ (?:rebase|merge|pull|cherry-pick|revert)(?![\w-]) | $FORCE_PUSH_RX };
+our $HISTORY_RX     = qr{
     $COMMAND_START_RX
     $SUDO_RX?
     (?: $GIT_PROGRAM_RX $HISTORY_GIT_RX
@@ -247,6 +247,23 @@ our $READ_COMMAND_RX    = qr{
     \A\s* (?:cd\s+\S+\s*&&\s*)?
     (?: $READ_PROGRAM_RX | $GIT_READ_RX )(?![\w-])
 };
+
+# A pipeline that waits on a command through tail or head.  The pipeline exits
+# with the status of tail, so a failure looks like a success, and the lines that
+# tail drops are gone.  A quick command that only reads or filters, such as git
+# log or sort, can feed one: its status is rarely the question, and it costs
+# nothing to run again.  tail -f never ends, unless timeout or --pid ends it.
+our $TRIM_RX           = qr/ $PROGRAM_RX (?:tail|head)(?![\w.-]) /;
+our $GIT_LIST_VERB_RX  = qr/ ls-files | ls-tree | rev-list | shortlog | reflog | cat-file /;
+our $GIT_REF_VERB_RX   = qr/ branch | tag | for-each-ref /;
+our $GIT_LIST_RX       = qr/ git\s+(?:-C\s+\S+\s+)?(?:$GIT_LIST_VERB_RX|$GIT_REF_VERB_RX) /;
+our $TEXT_FILTER_RX    = qr/ sort | uniq | cut | tr | awk | jq | sed | wc | column | nl | paste /;
+our $PRINTER_RX        = qr/ echo | printf | seq | yes | ps | printenv /;
+our $FILTER_RX         = qr/ $TEXT_FILTER_RX | $PRINTER_RX /;
+our $QUICK_RX          = qr/ $PROGRAM_RX (?:$READ_PROGRAM_RX|$GIT_READ_RX|$GIT_LIST_RX|$FILTER_RX)(?![\w-]) /;
+our $FOLLOW_FLAG_RX    = qr/ -[[:alpha:]]*[fF][[:alnum:]]* | --follow(?:=\S+)? /;
+our $FOLLOW_RX         = qr/ $PROGRAM_RX tail (?:\s+\S+)*? \s+ (?:$FOLLOW_FLAG_RX) (?=\s|\z) /;
+our $BOUNDED_FOLLOW_RX = qr/ \A (?:$ASSIGNMENT_RX\s+)* (?:\S*\/)?timeout\s | \s--pid(?:=|\s) /;
 
 # A prompt that says that a program did what its code says it cannot do, or
 # that names the debugger.
@@ -316,6 +333,25 @@ A `$` in single quotes is literal and allowed, as in `awk '{print $2}'`.  So is
 an assignment in front of a command, as in `FOO=bar make`.
 EOF
 
+# What every session is told at its start, so that it waits on a command in a
+# way that waiter_gate allows.  session_rules puts in the path of keep-output.
+our $WAITER_RULE = <<'EOF';
+# Waiting on a command
+
+Do not pipe a build, a test run or any slow command into `tail` or `head`,
+and do not run `tail -f`.  The pipeline exits with the status of `tail`, so
+a failure looks like a success, and the lines that `tail` drops are gone.
+`tail -f` never exits.  The perl-slop plugin refuses such a command.
+
+Run the command under keep-output instead:
+
+    KEEP_OUTPUT --log <scratch dir>/prove.log -- prove -lr t
+
+It writes all of the output to the log, prints the last 30 lines
+(`--lines N` for more), and exits with the status of the command.  Then
+grep or read the log as often as you need, rather than run the command again.
+EOF
+
 # The start of a gh pr create, in the bare words of one command.
 our $PR_CREATE_RX = qr/${COMMAND_START_RX}gh\s+pr\s+create(?![\w-])/;
 
@@ -371,7 +407,8 @@ our %SHELL_ACTION = (
         } '<(',
         '>('
     ),
-    ( map { $_ => \&shell_end_command } qw{; & | && || ;; |&} ),
+    ( map { $_ => \&shell_end_command } qw{; & && || ;;} ),
+    ( map { $_ => \&shell_pipe } qw{| |&} ),
     ( map { $_ => \&shell_redirect } qw{> >> >| >& &> &>> < << <<- <<< <& <>} ),
 );
 
@@ -444,7 +481,7 @@ sub decide {
 
     if ( $tool eq 'Bash' ) {
         my $command = $args->{command} // return;
-        return bash_gate( $input, $command ) // expansion_gate($command);
+        return bash_gate( $input, $command ) // waiter_gate($command) // expansion_gate($command);
     }
 
     if ( $tool =~ $PUBLISH_TOOL_RX ) {
@@ -1096,6 +1133,77 @@ sub expansion_gate {
     return deny( 'This command has ' . list(@found) . ".  $EXPANSION_ADVICE" );
 }
 
+=head2 waiter_gate($command)
+
+Refuses a Bash command that waits on a command through a pipe to C<tail> or
+C<head>, or that runs C<tail -f>.  The first loses the exit status of the
+command and every line that C<tail> drops; the second never ends.  The refusal
+points to F<bin/keep-output> of this plugin, which keeps all the output in a
+file, prints the end of it, and exits as the command did.  A pipe into C<tail>
+from a quick command that only reads or filters, such as C<git log> or
+C<sort>, is allowed, and so is C<tail -f> under C<timeout> or with C<--pid>.
+This gate refuses whatever skills are loaded.
+
+    my $output = waiter_gate($command);
+
+=cut
+
+sub waiter_gate {
+    my ($command) = @_;
+    my $why;
+    foreach my $simple ( shell_commands($command) ) {
+        my $bare = bare_text( $simple->{words} );
+        if ( $bare =~ $FOLLOW_RX && $bare !~ $BOUNDED_FOLLOW_RX ) {
+            $why = 'This command runs tail -f, which never exits, so a wait on it never ends either.';
+            last;
+        }
+        if ( $bare =~ $TRIM_RX && slow_upstream($simple) ) {
+            $why = 'This command pipes a command into tail or head.  The pipeline exits with the status of tail, not of the command, so a failure looks like a success.  And the lines that tail drops are gone, so a question that they answer means a second run.';
+            last;
+        }
+    }
+    return if !defined $why;
+    my $tool = keep_output_path();
+    return deny(
+        "$why  Run the command under keep-output instead: $tool --log <your scratch directory>/<name>.log -- <command> <args>.  It writes all of the output, stdout and stderr, to the log, prints its last 30 lines (--lines N for more), and exits with the status of the command.  Then grep or read the log for anything else, as often as you need, rather than run the command again.  For a pipeline, give it as sh -c '...'.  Do not pipe keep-output into anything.  To see how far a running command has got, read its log with tail -n 50 <log>, without -f."
+    );
+}
+
+=head2 slow_upstream(\%simple)
+
+Whether a command that C<%simple> reads through a pipe is one that can take a
+while or whose status matters: any command before it in the pipeline that is
+not a quick read or filter, as C<$QUICK_RX> says.  A command with no words,
+such as the end of a bracket, counts as slow, since what it ran is not known.
+
+    my $bool = slow_upstream($simple);
+
+=cut
+
+sub slow_upstream {
+    my ($simple) = @_;
+    while ( my $before = $simple->{after} ) {
+        return 1 if bare_text( $before->{words} ) !~ $QUICK_RX;
+        $simple = $before;
+    }
+    return 0;
+}
+
+=head2 keep_output_path()
+
+The absolute path of F<bin/keep-output> beside this hook, for a refusal to
+name.  Claude Code does not put the F<bin/> of a plugin on the path of a Bash
+command, so the refusal gives the whole path.
+
+    my $path = keep_output_path();
+
+=cut
+
+sub keep_output_path {
+    my $path = File::Spec->catfile( File::Basename::dirname(__FILE__), File::Spec->updir, 'bin', 'keep-output' );
+    return Cwd::abs_path($path) // $path;
+}
+
 =head2 command_expansions($command)
 
 What a Bash command expands or loops over, once each, in order: each
@@ -1542,9 +1650,25 @@ sub session_start {
     return {
         hookSpecificOutput => {
             hookEventName     => 'SessionStart',
-            additionalContext => $SHELL_RULE,
+            additionalContext => session_rules(),
         },
     };
+}
+
+=head2 session_rules()
+
+What a session is told at its start: C<$SHELL_RULE>, and C<$WAITER_RULE> with
+the path of F<bin/keep-output> in it.
+
+    my $text = session_rules();
+
+=cut
+
+sub session_rules {
+    my $tool = keep_output_path();
+    ( my $waiter = $WAITER_RULE ) =~ s/KEEP_OUTPUT/$tool/g;
+    return "$SHELL_RULE
+$waiter";
 }
 
 =head2 forget_loads(\%input)
@@ -1930,6 +2054,22 @@ sub shell_end_command {
     my $simple = $parse->{simple};
     push @{ $parse->{commands} }, $simple if @{ $simple->{words} } || @{ $simple->{writes} } || @{ $simple->{expansions} };
     $parse->{simple} = shell_simple();
+    return;
+}
+
+=head2 shell_pipe(\%parse)
+
+Ends the command being read at a C<|> or C<|&>, and links the command after
+it to that one under C<after>, so a gate can follow a pipeline back to its
+start.
+
+=cut
+
+sub shell_pipe {
+    my ($parse) = @_;
+    my $before = $parse->{simple};
+    shell_end_command($parse);
+    $parse->{simple}{after} = $before;
     return;
 }
 

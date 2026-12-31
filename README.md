@@ -99,6 +99,24 @@ apply to every project, Perl or not.
   need that saving, and the literal form removes a class of mistakes.  The
   text is `$SHELL_RULE` in `hooks/skill-gates.pl`, beside the gate.  A test
   checks that its examples agree with what the gate refuses and allows.
+- A Bash command that pipes a command into `tail` or `head`, or that runs
+  `tail -f`, is refused, whatever skills are loaded.  If the tests fail,
+  `prove | tail` still exits 0, because a pipeline exits with the status of
+  its last command.  The lines that `tail` drops are gone, so a question that they
+  answer needs a second run.  And `tail -f` never exits, so a wait on it
+  never ends.  The refusal points to `bin/keep-output` by its full path:
+
+  ```
+  bin/keep-output --log /path/to/scratch/prove.log -- prove -lr t
+  ```
+
+  It writes all of the output, stdout and stderr, to the log.  Then it prints
+  the last 30 lines (`--lines N` for more) and a line with the status and the
+  path, and it exits with the status of the command.  The log stays, so you
+  can search it again.  A pipe into `tail` or `head` from a quick command
+  that only reads or filters, such as `git log`, `ls`, `grep` or `sort`,
+  is allowed.  So is `tail -f` under `timeout` or with `--pid`.  The
+  SessionStart hook also tells every session this rule.
 - Before a Bash command that runs `kill`, `pkill`, `killall` or `pgrep`,
   `perl-slop:killing-processes`, for a process in any language.  This covers
   those commands after `sudo` or `xargs`, and in a command substitution.

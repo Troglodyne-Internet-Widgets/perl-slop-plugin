@@ -1,0 +1,187 @@
+#!/usr/bin/env perl
+package PerlSlop::KeepOutput;
+
+use 5.014;
+use strict;
+use warnings;    ## no critic (RequireFatalWarnings) -- a warning after the command ran must not turn its exit status into the status of a die
+use re '/aasx';
+
+use File::Basename ();
+use File::Path     ();
+use File::Spec     ();
+use Getopt::Long   ();
+use POSIX          ();
+use Pod::Usage     ();
+use Time::HiRes    ();
+
+=head1 NAME
+
+bin/keep-output - run a command, keep all its output in a file, show the end, and exit as it did
+
+=head1 SYNOPSIS
+
+    keep-output [--log FILE] [--lines N] [--] COMMAND [ARG...]
+
+    keep-output --log /path/to/scratch/prove.log -- prove -lr t
+
+=head1 DESCRIPTION
+
+A wait on a command needs two things from it: whether it worked, and what it
+said.  C<COMMAND | tail> gives neither.  The pipeline exits with the status of
+C<tail>, so a failure looks like a success.  And the lines that C<tail> drops
+are gone, so a question that they answer means a second run.
+
+This runs C<COMMAND> with its standard output and standard error in one log
+file.  When it ends, this prints the last C<N> lines of the log, then one line
+with the exit status, the number of lines, and the path of the log.  It exits
+with the status of C<COMMAND>, or 128 plus the number of the signal that
+killed it, as a shell does.  So the log can be searched afterwards, as often as
+needed, and the status says whether to search it.
+
+The first line that it prints is the path of the log, so a wait that runs out
+of time can still read it.
+
+C<COMMAND> runs as it is, with no shell, so give a pipeline or a list as
+C<sh -c '...'>.  It gets the standard input of this program.  A signal that
+stops this program, such as C<SIGINT> or C<SIGTERM>, goes to C<COMMAND> too.
+
+=head1 OPTIONS
+
+=over
+
+=item --log FILE
+
+Where to write the output.  Its directory is created if needed.  If the file
+is there, it is replaced.  The default is a new file in F<keep-output/> under
+C<$TMPDIR>, or under the temporary directory of the system, named after the
+command, the time and the process.
+
+=item --lines N
+
+How many lines from the end of the log to print.  The default is 30.  0
+prints only the line with the status.
+
+=back
+
+=head1 EXIT STATUS
+
+The exit status of C<COMMAND>, or 128 plus the number of the signal that killed
+it.  127 when C<COMMAND> cannot run, and 2 for a usage error.
+
+=cut
+
+our $DEFAULT_LINES = 30;
+our @FORWARDED     = qw{INT TERM HUP QUIT};
+
+exit main(@ARGV) unless caller;
+
+=head1 SUBROUTINES
+
+=head2 main(@args)
+
+Runs the command that C<@args> name, and returns the exit status for it.
+
+=cut
+
+sub main {
+    my (@args) = @_;
+    my %opt = ( lines => $DEFAULT_LINES );
+    Getopt::Long::Configure(qw{require_order no_ignore_case});
+    Getopt::Long::GetOptionsFromArray( \@args, \%opt, 'log=s', 'lines=i' ) or return bad_usage();
+    return bad_usage() if !@args || $opt{lines} < 0;
+
+    my $log = $opt{log} // default_log( $args[0] );
+    my $dir = File::Basename::dirname($log);
+    File::Path::make_path($dir) if !-d $dir;
+    open( my $out, '>', $log ) or return failed( 127, "cannot write $log: $!" );
+
+    print {*STDOUT} "keep-output: the output of @args goes to $log\n";
+    my $started = Time::HiRes::time();
+    my $status  = run( $out, @args );
+    close($out) or warn "keep-output: closing $log: $!\n";
+
+    print_end( $log, $opt{lines}, $status, Time::HiRes::time() - $started );
+    return $status;
+}
+
+=head2 run($fh, @command)
+
+Runs C<@command> with its standard output and standard error on C<$fh>,
+waits for it, and returns its exit status as a shell gives it.
+
+=cut
+
+sub run {
+    my ( $fh, @command ) = @_;
+    my $pid = fork() // return failed( 127, "cannot fork: $!" );
+    if ( !$pid ) {
+        open( STDOUT, '>&', $fh ) or POSIX::_exit(127);
+        open( STDERR, '>&', $fh ) or POSIX::_exit(127);
+        { no warnings 'exec'; exec { $command[0] } @command; }    ## no critic (ProhibitShellDispatch) -- this runs the command that it was asked to, with no shell
+        warn "keep-output: cannot run $command[0]: $!\n";
+        POSIX::_exit(127);
+    }
+
+    local @SIG{@FORWARDED} = map {
+        my $sig = $_;
+        sub { kill $sig, $pid }
+    } @FORWARDED;
+    while ( waitpid( $pid, 0 ) < 0 ) {
+        return failed( 127, "lost $command[0]: $!" ) if !$!{EINTR};
+    }
+    my $wait = $?;
+    return 128 + ( $wait & 127 ) if $wait & 127;
+    return $wait >> 8;
+}
+
+=head2 print_end($log, $lines, $status, $seconds)
+
+Prints the last C<$lines> lines of C<$log>, and the line with the status.
+
+=cut
+
+sub print_end {
+    my ( $log, $lines, $status, $seconds ) = @_;
+    my ( $count, @last ) = (0);
+    if ( open( my $in, '<', $log ) ) {
+        while ( my $line = <$in> ) {
+            $count++;
+            next if !$lines;
+            push @last, $line;
+            shift @last if @last > $lines;
+        }
+        close($in) or warn "keep-output: closing $log: $!\n";
+    }
+    my $head = @last && @last < $count       ? "keep-output: the last $lines of $count lines\n"                   : q{};
+    my $gap  = @last && $last[-1] !~ m/\n\z/ ? "\n"                                                               : q{};
+    my $how  = $status > 128                 ? sprintf( 'killed by signal %d (exit %d)', $status - 128, $status ) : "exit $status";
+    print {*STDOUT} $head, @last, $gap, sprintf( "keep-output: %s after %.1fs; all %d lines are in %s\n", $how, $seconds, $count, $log );
+    return;
+}
+
+=head2 default_log($program)
+
+A new path for the log of C<$program>.
+
+=cut
+
+sub default_log {
+    my ($program) = @_;
+    my $name = File::Basename::basename($program);
+    $name =~ s/[^\w.-]+/_/g;
+    my $base = $ENV{TMPDIR} || File::Spec->tmpdir;
+    my $when = POSIX::strftime( '%Y%m%d-%H%M%S', localtime );
+    return File::Spec->catfile( $base, 'keep-output', "$name-$when-$$.log" );
+}
+
+sub failed {
+    my ( $status, $why ) = @_;
+    warn "keep-output: $why\n";
+    return $status;
+}
+
+# The SYNOPSIS of this file on standard error, and the status for a usage error.
+sub bad_usage {
+    Pod::Usage::pod2usage( -exitval => 'NOEXIT', -verbose => 0, -output => \*STDERR );
+    return 2;
+}
