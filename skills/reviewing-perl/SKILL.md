@@ -353,6 +353,10 @@ spends some of it, so each one has to earn its place.
   [perl-slop:testing-perl](../testing-perl/SKILL.md).
 - If you moved a sub between packages, its tests moved with it.
 - Coverage per file is no worse than it was before the patchset.
+- No test waits with a fixed sleep.  A test that sleeps and then asserts fails
+  on correct code under load.  Make it block on the event, or poll for it,
+  as *Wait for the event, never for a time* in
+  [perl-slop:testing-perl](../testing-perl/SKILL.md) says.
 - Consult the relevant testing skills available to you; see
   [perl-slop:testing-perl](../testing-perl/SKILL.md).
 
