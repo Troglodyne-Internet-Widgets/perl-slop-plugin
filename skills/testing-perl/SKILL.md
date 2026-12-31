@@ -201,9 +201,34 @@ Then the test also checks that the signal ended the child, and not the bound.
 
 # Running tests
 
-Run tests with `prove -lm -j8`
+First find out whether the repository chooses its tests per change.
+It does if its pre-commit hook runs `tests-covering`, or if its CLAUDE.md or AGENTS.md says so.
+
+If the repository chooses its tests per change, run only the test files that you work on.
+One is the file of a new test, to see it fail before the fix and pass after it.
+Another is the file of a test that the hook reported as failed.
+Do not run the whole suite.
+The hook runs the tests that the commit can break, when you commit.
+
+To see which tests the hook will choose, stage the change and run the command that the hook runs.
+In the hook of perl-slop:packaging-perl, that command is:
+
+```
+git diff --cached --full-index | tests-covering --diff --unexplained all
+```
+
+It prints one test file per line, and it runs no test.
+If you want, run those files once with `prove -l` before you commit.
+
+If the repository does not choose its tests per change, run the whole suite with `prove -lm -j8`.
+Other sessions can share the machine.
+So use a `-j` no larger than the number of CPUs that are free for the run.
 
 Re-run with `-v $testfile` option if you need details on why a specific test failed
+
+A test run that moved to the background is still running.
+Before you start another run of the same tests, wait for it to end, or read its output file.
+Never start a second copy of a long test file while one runs.
 
 # Test coverage
 

@@ -362,7 +362,19 @@ spends some of it, so each one has to earn its place.
 
 ## Finally
 
-Run the suite (`prove -lm -j8`) and make sure every changed file still compiles
+Run the tests.  If the repository chooses its tests per change, run only the
+test files that you work on.  It does if its pre-commit hook runs
+`tests-covering`, or if its CLAUDE.md or AGENTS.md says so.  Do not run the
+whole suite there.  The hook runs the tests that the commit can break, when you
+commit.  If the repository does not choose its tests per change, run the suite
+with `prove -lm -j8`.  Use a `-j` no larger than the number of CPUs that are
+free for the run, because other sessions can share the machine.
+[perl-slop:testing-perl](../testing-perl/SKILL.md) says how to list the tests
+that the hook will choose.  A test run that moved to the background is still
+running.  Before you start another run of the same tests, wait for it to end,
+or read its output file.
+
+Make sure every changed file still compiles
 (`perl -c`) and its POD still parses before you call it done.  Check the POD
 with `podchecker`, or with `dzil podchecker` in a distribution whose POD
 Pod::Weaver writes, because `podchecker` reports each command of Pod::Weaver,
