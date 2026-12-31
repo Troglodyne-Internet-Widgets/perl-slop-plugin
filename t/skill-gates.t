@@ -608,11 +608,20 @@ subtest 'a prompt gets reminders of information-security, and of profiling-perl 
     ok( !$ask->( 'make a PR to main',             $prose ),                                                           'nor for one to the main branch' );
 };
 
+# The exit status of the keep-output at $tool, on a command that exits 7, with
+# its output out of the way of the TAP.
+sub keep_output_runs {
+    my ($tool) = @_;
+    local $ENV{TMPDIR} = tempdir( CLEANUP => 1 );
+    `$tool --lines 0 -- $^X -e 'exit 7' >/dev/null`;    ## no critic (ProhibitShellDispatch) -- run it as a refusal tells the model to
+    return $? >> 8;
+}
+
 subtest 'every session is told the rule of expansion_gate at its start' => sub {
     foreach my $source (qw{startup resume clear compact}) {
         my $out = PerlSlop::SkillGates::decide( { hook_event_name => 'SessionStart', source => $source, session_id => 'sess-rule' } ) // {};
-        is( $out->{hookSpecificOutput}{hookEventName},     'SessionStart',                    "$source: the output is for SessionStart" );
-        is( $out->{hookSpecificOutput}{additionalContext}, $PerlSlop::SkillGates::SHELL_RULE, "$source: and gives the rule as context" );
+        is( $out->{hookSpecificOutput}{hookEventName},     'SessionStart',                        "$source: the output is for SessionStart" );
+        is( $out->{hookSpecificOutput}{additionalContext}, PerlSlop::SkillGates::session_rules(), "$source: and gives the rules as context" );
     }
 
     # The rule and the gate must agree, or the session is told one thing and
@@ -627,6 +636,38 @@ subtest 'every session is told the rule of expansion_gate at its start' => sub {
 
     my ($harm) = $PerlSlop::SkillGates::SHELL_RULE =~ m/For[ ]example,[ ]`([^`]+)`/;
     ok( defined $harm && PerlSlop::SkillGates::command_expansions($harm), 'and it refuses the example of harm' ) or diag $harm;
+
+    # The rule for waiting gives a command to copy.  It must name a program
+    # that is there, and the gates must allow it once the placeholder is filled.
+    my $rules     = PerlSlop::SkillGates::session_rules();
+    my ($example) = $rules              =~ m/^[ ]{4}(\S*keep-output[ ]\N*)$/m;
+    my ($tool)    = ( $example // q{} ) =~ m/\A(\S+)/;
+    is( keep_output_runs( $tool // '/bogus' ), 7, 'the rule for waiting names keep-output by a path that runs' ) or diag $rules;
+    ( my $filled = $example // q{} ) =~ s{<scratch[ ]dir>}{/bogus};
+    is( run_bash( $filled, transcript() ), undef, "and the hook allows its example: $filled" );
+};
+
+subtest 'a wait through tail or head, or a tail -f, is refused' => sub {
+    my $none = transcript();
+    foreach my $command (
+        'prove -lr t | tail -20',   'make 2>&1 | tail',               'prove |& head -5',             'prove | tee t.log | tail', 'env make | tail',    '(make) | tail',
+        'xargs prove | tail',       'cd /bogus && make | tail -n 40', "echo start\ndzil test | tail", 'tail -f t.log',            'tail -n 5 -F t.log', 'tail -fn20 t.log',
+        'tail --follow=name t.log', 'sudo tail -f /bogus/log',
+    ) {
+        like( run_bash( $command, $none ), qr/keep-output/, "refused: $command" );
+    }
+    foreach my $command (
+        'git log --oneline | head', 'ls | tail',     'sort f | uniq -c | head', 'grep x f | head', 'tail -n 50 t.log', 'head -3 f', 'timeout 60 tail -f t.log',
+        'tail -f --pid=7 t.log',    'tail -n20 x-f', 'echo "make | tail"',      "cat <<'EOF'\nmake | tail\nEOF", 'make; ls | tail',
+    ) {
+        is( run_bash( $command, $none ), undef, "allowed: $command" );
+    }
+
+    my $why = run_bash( 'prove | tail', $none );
+    like( $why, qr/exits[ ]with[ ]the[ ]status[ ]of[ ]tail/, 'the refusal says what a pipe into tail loses' );
+    my ($tool) = $why =~ m/instead:[ ](\S+)/;
+    is( keep_output_runs( $tool // '/bogus' ), 7, 'and names keep-output by a path that runs' ) or diag $why;
+    like( run_bash( 'tail -f t.log', $none ), qr/never[ ]exits/, 'a refusal of tail -f says that it never ends' );
 };
 
 subtest 'a Bash command that expands a variable, substitutes a command or loops is refused' => sub {
