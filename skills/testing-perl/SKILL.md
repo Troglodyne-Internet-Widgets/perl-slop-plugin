@@ -144,6 +144,61 @@ An input is any file that another program reads: a configuration, a template, a 
 Grepping it for a line proves only that the line is there, never that the program reading it does what you meant.
 So run that program on it and assert on what it did.
 
+## Wait for the event, never for a time
+
+Do not make a test wait with a fixed sleep.
+A test that sleeps and then asserts expects that the event happens before the sleep ends.
+Under load, in parallel with other tests, or in code that a signal reenters, the event comes later, and the test fails on correct code.
+This is the most common cause of a test that flakes.
+On an idle machine, the same sleep costs its whole length on every run.
+
+So wait for the event itself, in one of two ways:
+
+- Block on it: `waitpid` on the child, or read a pipe or a socket that the other side writes when it is ready.
+- Poll for it: check a condition every few milliseconds until it is true, or until a deadline passes. Examples are a file that a child writes, a process that exits (`kill 0, $pid`), and a socket that accepts a connection.
+
+The deadline only stops a test whose event never comes.
+Make it generous, ten seconds or more, and make the test fail with a message when the deadline passes.
+A deadline of a second is a fixed sleep by another name.
+
+Make the code under test, or the fake, say when it reaches the state that the test needs:
+
+- A child that must catch a signal sets its handler, then writes a line. The test sends the signal after it reads that line.
+- A fake job that must still run when the test acts blocks on a pipe that the test closes. It does not sleep as stand-in work.
+- A policy or a job that must finish last waits until the others wrote their marks.
+
+A test that shows that something does not happen needs an event too.
+For example, a test that shows that a canceled job never finishes waits until the process of the job is gone.
+Then it asserts that the result of the job is absent.
+
+```perl
+use Time::HiRes ();
+
+# Call code every 50 ms until it returns true, or until the seconds pass.
+sub poll {
+    my ( $code, $seconds ) = @_;
+    my $deadline = Time::HiRes::time() + ( $seconds // 10 );
+    my $value    = $code->();
+    while ( !$value && Time::HiRes::time() < $deadline ) {
+        Time::HiRes::sleep(0.05);
+        $value = $code->();
+    }
+    return $value;
+}
+
+ok( poll( sub { -e "$dir/started" } ), 'the job starts' );
+$client->close;
+ok( poll( sub { !kill 0, $pid } ), 'a client that closes the connection stops the job' );
+ok( !-e "$dir/finished",           'before the job finishes' );
+```
+
+Before you write such a helper, look in `t/lib` for one, and put a new one there for every test to use.
+
+A sleep is correct in two places only.
+The first is the interval inside a poll.
+The second is the upper bound of a child that waits for a signal, which interrupts the sleep.
+Then the test also checks that the signal ended the child, and not the bound.
+
 # Running tests
 
 Run tests with `prove -lm -j8`
